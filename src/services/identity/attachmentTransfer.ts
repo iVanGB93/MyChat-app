@@ -14,7 +14,7 @@ import {attachmentContentDigest,attachmentDigest,attachmentChecksumCommitment,va
  verifyAttachmentReceipt,attachmentBlockBytes,type AttachmentManifest,type AttachmentChunk,type AttachmentReceipt,type AttachmentLeafHash} from './attachmentProtocol.ts';
 import {validAccountId,type IdentityRecord} from './identityProtocol.ts';
 import type {IdentityPeer} from './identityClient.ts';
-import {ATTACHMENT_BATCH_CHUNKS,ATTACHMENT_STREAM_FRAME_BYTES,validAttachmentRange,packAttachmentBatch,unpackAttachmentBatch} from './attachmentBatch.ts';
+import {ATTACHMENT_BATCH_CHUNKS,ATTACHMENT_STREAM_FRAME_BYTES,validAttachmentRange,packAttachmentBatch,unpackAttachmentBatch,decodeAttachmentBlock,type AttachmentBlockDecoder} from './attachmentBatch.ts';
 
 export class AttachmentFileReset extends Error {}
 /** A route or authenticated source is temporarily not ready, not invalid data. */
@@ -50,6 +50,7 @@ export function createAttachmentTransfer(d:{
  owner():string|null;device():string|null;now():number;
  storage:AttachmentTransferStorage;connections:AttachmentTransferConnections;
  hashLeaf?:AttachmentLeafHash;encoding?:AttachmentEncoding;decryptBlock?:AttachmentBlockDecrypt;
+ decodeBlock?:AttachmentBlockDecoder;
  measureProcessing?<T>(stage:'decodeBlock'|'verifyDecryptBlock',work:()=>T):T;
  downloadWindow?:number;uploadWindow?:number;
  incomingLanes?:{limit:number;changed():void};
@@ -356,7 +357,7 @@ export function createAttachmentTransfer(d:{
       const response=JSON.parse(raw);
       if(response.status==='unavailable')throw new AttachmentSourceUnavailable('Attachment source not ready');
       if(response.status!=='ok'||response.index!==index||response.count!==length)throw Error('Attachment batch unavailable');
-      return processing('decodeBlock',()=>unpackAttachmentBatch(manifest,index,length,response.data,d.encoding)).map(chunk=>({status:'ok',chunk,custodians:response.custodians}));
+      return response as {data:unknown;custodians?:unknown[]};
     });
     let verifiedCursor=start,custodians=job.custodians;
     const pendingPlain:Uint8Array[]=[];
@@ -367,14 +368,16 @@ export function createAttachmentTransfer(d:{
     try{for(let offset=0;offset<count;offset++){
      if(!await live())return;
      if(manifest.expires<=d.now())throw Error('Attachment expired');
-     const index=start+offset;let r:any;
-     const batch=await reads.get(offset);if(batch.status==='rejected')throw batch.reason;r=batch.value[0];
-     // decryptAttachmentChunk verifies the sender-authorized block signature before decrypting.
-     // Keep the requested-index check here; do not hash the same proof twice.
-     if(r.status==='unavailable')throw new AttachmentSourceUnavailable('Attachment source not ready');
-     if(r.status!=='ok'||!r.chunk||r.chunk.index!==index)throw Error('Attachment chunk unavailable');
+     const index=start+offset;
+     const batch=await reads.get(offset);if(batch.status==='rejected')throw batch.reason;
+     if(!await live())return;
+     // Decode only the next ordered block. Prefetch retains ciphertext framing,
+     // leaving signature verification, AEAD and durable writes in their existing order.
+     const chunk=d.decodeBlock?await decodeAttachmentBlock(manifest,index,batch.value.data,d.decodeBlock):
+      processing('decodeBlock',()=>unpackAttachmentBatch(manifest,index,1,batch.value.data,d.encoding))[0];
+     if(!await live())return;
      const key=hexToBytes(job.descriptor.key);let plain:Uint8Array|undefined;
-     try{plain=await processing('verifyDecryptBlock',()=>decryptAttachmentChunkAsync(manifest,r.chunk,key,d.hashLeaf,d.encoding,d.decryptBlock));if(!await live())return;
+     try{plain=await processing('verifyDecryptBlock',()=>decryptAttachmentChunkAsync(manifest,chunk,key,d.hashLeaf,d.encoding,d.decryptBlock));if(!await live())return;
       if(d.storage.files.writeChunks){pendingPlain.push(plain);plain=undefined;
        if(pendingPlain.length===writeCount||offset===count-1){
         await d.storage.files.writeChunks(job,verifiedCursor,pendingPlain,current);
@@ -385,7 +388,7 @@ export function createAttachmentTransfer(d:{
      }
      finally{key.fill(0);plain?.fill(0);}
      if(!await live())return;
-     const prior=relay===manifest.sender&&Array.isArray(r.custodians)?r.custodians.filter((p:unknown)=>validAccountId(p)&&p!==job.owner).slice(0,9):[];
+     const prior=relay===manifest.sender&&Array.isArray(batch.value.custodians)?batch.value.custodians.filter((p):p is string=>validAccountId(p)&&p!==job.owner).slice(0,9):[];
      custodians=[...new Set<string>([...custodians,relay,...prior])];if(custodians.length>10)throw Error('Too many attachment sources');
      if(!d.storage.files.writeChunks)verifiedCursor=index+1;
      if(index===0&&relay!==manifest.sender)try{d.firstRelayBlock?.(job,relay);}catch{/* Timing cannot prevent transfer. */}
@@ -428,11 +431,14 @@ export function createAttachmentTransfer(d:{
   /** Own-file requests are scoped to the authenticated intended endpoint, never arbitrary peers. */
   async receive(raw:string,peer:IdentityPeer):Promise<string|null>{
    let input;try{if(raw.length>13000)return null;input=JSON.parse(raw);}catch{return null;}
-   if(!['direct-status','direct-get-batch','direct-receipt','direct-stream','direct-preview'].includes(input?.operation))return null;
+   const relayedReceipt=input?.operation==='custody-receipt';
+   if(!relayedReceipt&&!['direct-status','direct-get-batch','direct-receipt','direct-stream','direct-preview'].includes(input?.operation))return null;
    const bulk=input.operation==='direct-get-batch';if(bulk&&bulkRequests>=4)return JSON.stringify({status:'unavailable'});
    const reply=(status:string,extra:object={})=>JSON.stringify({status,...extra});
    let admittedJob:AttachmentJob|null=null;
-   const owner=d.owner(),epoch=generation,current=()=>!stopped&&generation===epoch&&d.owner()===owner&&d.allowed(peer.account)&&peer.expiresAt>d.now()&&(!admittedJob||(d.allowedJob?.(admittedJob)??true));
+   const owner=d.owner(),epoch=generation,current=()=>!stopped&&generation===epoch&&d.owner()===owner&&peer.expiresAt>d.now()
+    &&(relayedReceipt?!admittedJob||d.allowed(admittedJob.descriptor.manifest.recipient)&&(admittedJob.relay===peer.account||admittedJob.custodians.includes(peer.account)):d.allowed(peer.account))
+    &&(!admittedJob||(d.allowedJob?.(admittedJob)??true));
    if(!owner||requests>=8||input.version!==1||typeof input.digest!=='string'||!/^[a-f0-9]{64}$/.test(input.digest)||!current())return reply('rejected');requests++;if(bulk)bulkRequests++;
    try{
     const job=await d.storage.jobs.get(owner,input.digest);if(!job||!current()||!(d.allowedJob?.(job)??true)||['cancelled','expired'].includes(job.phase))return reply('unavailable');
@@ -444,7 +450,8 @@ export function createAttachmentTransfer(d:{
      if(job.receipt&&verifyAttachmentReceipt(job.receipt,m,recipient,d.now()))return reply('completed',{receipt:job.receipt});
      return job.failures===0?reply('ready'):reply('unavailable');
     }
-    if(job.direction!=='outgoing'||peer.account!==m.recipient||peer.device!==m.recipientDevice||d.device()!==m.senderDevice)return reply('rejected');
+    if(job.direction!=='outgoing'||d.device()!==m.senderDevice||
+     (relayedReceipt?Object.keys(input).sort().join(',')!=='digest,operation,receipt,version':peer.account!==m.recipient||peer.device!==m.recipientDevice))return reply('rejected');
     if(input.operation==='direct-preview'){
      if(!m.preview||Object.keys(input).sort().join(',')!=='digest,operation,version')return reply('unavailable');
      const data=await d.storage.files.readPreview?.(job);
@@ -489,7 +496,8 @@ export function createAttachmentTransfer(d:{
      if(!current()||m.expires<=d.now()||latest.direction!=='outgoing'||['cancelled','expired'].includes(latest.phase)
       ||attachmentDescriptorFingerprint(latest.descriptor)!==fingerprint)return reply('unavailable');
      if(latest.receipt)return reply('completed',{custodians:latest.custodians.slice(0,9)});
-     if(await d.storage.jobs.save({...latest,revision:latest.revision+1,receipt:input.receipt,delivery:receiptDeliveryEvidence(input.receipt,latest.descriptor.manifest.sender,d.now()),next:0},latest.revision,current))return reply('completed',{custodians:latest.custodians.slice(0,9)});
+     const delivery=receiptDeliveryEvidence(input.receipt,m.sender,d.now(),relayedReceipt?peer.account:undefined);
+     if(await d.storage.jobs.save({...latest,revision:latest.revision+1,receipt:input.receipt,delivery,next:0},latest.revision,current))return reply('completed',{custodians:latest.custodians.slice(0,9)});
      const refreshed=await d.storage.jobs.get(owner,input.digest);if(!refreshed)return reply('unavailable');latest=refreshed;
     }
     return reply('unavailable');

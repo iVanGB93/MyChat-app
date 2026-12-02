@@ -1,3 +1,4 @@
+import {useForeground} from '../../modules/ui/liveState';
 import ChatHistoryLoading from '../../components/chat/ChatHistoryLoading';
 import {t,languageSnapshot} from '../../localization/language';
 import ChatMessageRow from '../../components/chat/ChatMessageRow';
@@ -54,15 +55,14 @@ import {report,nickname} from '../rootScreenSupport';
 export default function ChatRoom({route,navigation}:Screen<'ChatRoom'>){
  const {confirm}=useConfirm();
 
- const activity=useChatActivity();
+ const activity=useChatActivity(undefined,route.params.peer);
 
  const peer=route.params.peer,{colors}=useTheme(),{state,error,references,hasMore,loading,initialLoading,retry,loadMore,revealMessage}=useOwnChat(peer),header=useHeaderHeight();
  const onChatLayout=useChatLayoutTiming('private_chat_layout');
 
- const focused=useIsFocused(),[foreground,setForeground]=useState(AppState.currentState==='active');
+ const focused=useIsFocused(),foreground=useForeground();
  const messageTime=useMemo(()=>createMessageTimeFormatter(),[focused,foreground,languageSnapshot()]);
 
- useEffect(()=>{const listener=AppState.addEventListener('change',state=>setForeground(state==='active'));return()=>listener.remove();},[]);
 
  const [stickerSource,setStickerSource]=useState<string>();
  const [menuY,setMenuY]=useState(0),[menu,setMenu]=useState<RootChatMessage>(),[editing,setEditing]=useState<RootChatMessage>();

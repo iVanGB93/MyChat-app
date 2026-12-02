@@ -1,6 +1,6 @@
 import {t} from '../../localization/language';
 import React,{useEffect,useRef,useState} from 'react';
-import {ActivityIndicator,Animated,AppState,Easing,FlatList,Modal,Pressable,StyleSheet,Text,View} from 'react-native';
+import {ActivityIndicator,Animated,AppState,Easing,FlatList,Linking,Modal,Pressable,StyleSheet,Text,View} from 'react-native';
 import {CameraView} from 'expo-camera';
 import {launchImageLibraryAsync,type ImagePickerAsset} from 'expo-image-picker';
 import {Image} from 'expo-image';
@@ -18,8 +18,10 @@ export function discardChatCapture(uri:string){
 }
 export default function ChatCamera({onCancel,onCapture,mode='picture'}:{onCancel():void;onCapture(asset:ImagePickerAsset,temporary:boolean):void;mode?:'picture'|'video'}){
  const camera=useRef<CameraView>(null),alive=useRef(true),capturing=useRef(false),browsing=useRef(false);
+ const settings=useRef(false),pages=useRef<{next:number|null;loading:boolean}>({next:0,loading:false});
  const [facing,setFacing]=useState<'back'|'front'>('back'),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [photos,setPhotos]=useState<ImagePickerAsset[]>([]),[outline,setOutline]=useState({width:0,height:0});
+ const [photoAccess,setPhotoAccess]=useState<'full'|'limited'|'none'>();
  const progress=useRef(new Animated.Value(0)).current;
  const {colors}=useTheme(),insets=useSafeAreaInsets();
  const video=mode==='video';
@@ -27,8 +29,38 @@ export default function ChatCamera({onCancel,onCapture,mode='picture'}:{onCancel
  const deliver=useRef(onCapture);deliver.current=onCapture;
  const finish=(asset:ImagePickerAsset,temporary=false)=>{if(alive.current){alive.current=false;deliver.current(asset,temporary);}};
  const dismiss=()=>{alive.current=false;camera.current?.stopRecording();cancel.current();};
- useEffect(()=>{alive.current=true;const sub=AppState.addEventListener('change',s=>{if(s==='background'&&!browsing.current){alive.current=false;camera.current?.stopRecording();cancel.current();}});return()=>{alive.current=false;sub.remove();};},[]);
- useEffect(()=>{if(!video)void recentRootPhotos()?.then(items=>{if(alive.current)setPhotos(items);}).catch(()=>{});},[video]);
+ async function loadPhotos(restart=false){
+  if(restart)pages.current={next:0,loading:false};
+  const page=pages.current,offset=page.next;
+  if(video||offset===null||page.loading)return;
+  page.loading=true;
+  try{
+   const result=await recentRootPhotos(offset);
+   if(!result||!alive.current||pages.current!==page)return;
+   page.next=result.nextOffset;
+   setPhotoAccess(result.access);
+   setPhotos(previous=>{
+    if(offset===0)return result.photos;
+    const seen=new Set(previous.map(photo=>photo.uri));
+    return [...previous,...result.photos.filter(photo=>!seen.has(photo.uri))];
+   });
+  }catch{/* The system photo picker remains available. */}
+  finally{page.loading=false;}
+ }
+ useEffect(()=>{
+  alive.current=true;void loadPhotos(true);
+  const sub=AppState.addEventListener('change',s=>{
+   if(s==='active'&&settings.current){settings.current=false;void loadPhotos(true);}
+   if(s==='background'&&!browsing.current&&!settings.current){alive.current=false;camera.current?.stopRecording();cancel.current();}
+  });
+  return()=>{alive.current=false;sub.remove();};
+ },[video]);
+ async function openPhotoSettings(){
+  if(capturing.current||settings.current)return;
+  settings.current=true;
+  try{await Linking.openSettings();}
+  catch{settings.current=false;setError(t("Could not open photo settings."));}
+ }
  async function capture(){
   if(!ready||capturing.current)return;capturing.current=true;setBusy(true);setError('');
   try{
@@ -75,7 +107,8 @@ export default function ChatCamera({onCancel,onCapture,mode='picture'}:{onCancel
     <Pressable accessibilityRole="button" accessibilityLabel={t("Choose a photo")} disabled={busy} onPress={()=>void browse()} style={button}><Ionicons name="images-outline" size={24} color={colors.primary}/></Pressable>
     <Pressable accessibilityLabel={t("Take picture")} accessibilityRole="button" disabled={!ready||busy} onPress={()=>void capture()} style={{width:76,height:76,borderRadius:38,borderWidth:3,borderColor:colors.primary,backgroundColor:colors.headerBg,alignItems:'center',justifyContent:'center',opacity:ready?1:0.45}}>{busy?<ActivityIndicator color={colors.primary}/>:<View style={{width:58,height:58,borderRadius:29,backgroundColor:colors.primary}}/>}</Pressable>
     <Pressable accessibilityRole="button" accessibilityLabel={t("Switch camera")} disabled={busy} onPress={()=>{setReady(false);setFacing(f=>f==='back'?'front':'back');}} style={button}><Ionicons name="camera-reverse-outline" size={26} color={colors.primary}/></Pressable>
-   </View>{photos.length>0&&<FlatList horizontal data={photos} keyExtractor={photo=>photo.uri} showsHorizontalScrollIndicator={false} style={{alignSelf:'stretch',flexGrow:0}} contentContainerStyle={{gap:8}} renderItem={({item})=><Pressable accessibilityRole="button" accessibilityLabel={item.fileName||t("Photo")} disabled={busy} onPress={()=>finish(item)}><Image source={{uri:item.uri}} contentFit="cover" style={{width:56,height:56,borderRadius:10,backgroundColor:colors.headerBg}}/></Pressable>}/>}</>}
+   </View>{photos.length>0&&<FlatList horizontal data={photos} keyExtractor={photo=>photo.uri} onEndReached={()=>void loadPhotos()} onEndReachedThreshold={0.5} showsHorizontalScrollIndicator={false} style={{alignSelf:'stretch',flexGrow:0}} contentContainerStyle={{gap:8}} renderItem={({item})=><Pressable accessibilityRole="button" accessibilityLabel={item.fileName||t("Photo")} disabled={busy} onPress={()=>finish(item)}><Image source={{uri:item.uri}} contentFit="cover" cachePolicy="memory" recyclingKey={item.uri} style={{width:56,height:56,borderRadius:10,backgroundColor:colors.headerBg}}/></Pressable>}/>}
+   {(photoAccess==='limited'||photoAccess==='none')&&<Pressable accessibilityRole="button" onPress={()=>void openPhotoSettings()} style={{backgroundColor:colors.headerBg,borderRadius:16,paddingHorizontal:12,paddingVertical:8}}><Text style={{color:colors.primary}}>{t("Manage photo access")}</Text></Pressable>}</>}
   </View>
  </View></Modal>;
 }

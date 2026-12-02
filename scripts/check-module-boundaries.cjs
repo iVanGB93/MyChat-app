@@ -6,11 +6,15 @@ const failures=[];
 function imports(file){const source=ts.createSourceFile(file,fs.readFileSync(path.join(root,file),'utf8'),ts.ScriptTarget.Latest,true);const entries=[];
  function visit(n){if((ts.isImportDeclaration(n)||ts.isExportDeclaration(n))&&n.moduleSpecifier&&ts.isStringLiteral(n.moduleSpecifier))entries.push(n.moduleSpecifier.text);if(ts.isCallExpression(n)&&n.arguments[0]&&ts.isStringLiteral(n.arguments[0])&&(n.expression.kind===ts.SyntaxKind.ImportKeyword||ts.isIdentifier(n.expression)&&n.expression.text==='require'))entries.push(n.arguments[0].text);ts.forEachChild(n,visit);}visit(source);return entries;}
 for(const file of screens)for(const request of imports(file)){
- if(/services\/identity\//.test(request)||/modules\/axonic-nearby/.test(request)||/composition\/neuronRuntime/.test(request)||request==='@react-native-async-storage/async-storage')failures.push(file+' bypasses module API: '+request);
+ if(/services\/identity\//.test(request)||/modules\/axonic-nearby/.test(request)||/composition\//.test(request)||request==='@react-native-async-storage/async-storage')failures.push(file+' bypasses module API: '+request);
  if(/\/modules\//.test(request)&&! /\/modules\/(identity|maintenance|network|messaging|calls|media|storage|diagnostics|messaging\/notifications|ui\/keyboard|ui\/attachmentPreview|ui\/openAttachmentPreview|ui\/mediaPicker|ui\/documentPicker|ui\/sharedContent|ui\/useChatSnapshot|ui\/useChatActivity|ui\/useMessageStateClock|ui\/liveState|ui\/transferState)$/.test(request))failures.push(file+' imports a module implementation instead of its public API: '+request);
  if(/modules\/network$/.test(request)&&!['src/screens/LocalAccountApp.tsx','src/screens/profile/RootNetworkPanel.tsx','src/screens/profile/PhoneNetworkCard.tsx','src/components/AxonLimitSetting.tsx','src/components/RelayInventoryPanel.tsx','src/components/chat/ChatConnectionBar.tsx','src/components/RecoverySettings.tsx','src/components/BootstrapSettings.tsx'].includes(file))failures.push(file+' routes communication outside messaging');
 }
 const wireMediaFields=new Set(['attachmentDigest','attachmentContentDigest','attachmentBlockBytes','retiredAttachment']);
+for(const file of uiFiles('src/modules/ui'))for(const request of imports(file)){
+ if(/composition\//.test(request))failures.push(file+' bypasses an application API to reach composition: '+request);
+ if(/\/(rootAttachmentSelections|mobileAttachmentJobs|rootAttachmentRuntime)(?:\.ts)?$/.test(request))failures.push(file+' bypasses the media API: '+request);
+}
 for(const file of screens){
  const source=ts.createSourceFile(file,fs.readFileSync(path.join(root,file),'utf8'),ts.ScriptTarget.Latest,true);
  function rejectAttachmentManifest(node){

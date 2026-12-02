@@ -248,6 +248,9 @@ class AxonicNearbyModule : Module() {
         AttachmentStreamStage.stage(requireNotNull(appContext.reactContext).filesDir, owner, temporary, digest, bytes.toLong())
       }
     }
+    AsyncFunction("attachmentDecodeBlock") { base64: String, ciphertextBytes: Int ->
+      AttachmentBlockEncryption.decodeEnvelope(base64, ciphertextBytes)
+    }
     AsyncFunction("attachmentDecryptBlock") { ciphertext:String,key:String,aad:String,promise:Promise ->
       try { attachmentWorkers.execute {
         try { promise.resolve(AttachmentBlockEncryption.decrypt(ciphertext,key,aad)) }

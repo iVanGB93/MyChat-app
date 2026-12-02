@@ -203,3 +203,22 @@ test('creator photo uses authenticated encrypted group media, survives rename an
  await f.apis[0].updateGroup(g,key(),'Renamed',f.accounts.slice(1),null);await f.deliver(0,1);s=await f.apis[1].snapshot();assert.equal(groups.rootGroupPhoto(s,g,f.accounts[1]),null);
  assert.equal(s.messages.length,1); // Removing the avatar never deletes a shared chat attachment.
 });
+
+test('a 65th group can be created, received and reopened with earlier groups intact',async()=>{
+ const f=setup(),existing=await f.group();
+ for(let i=0;i<2;i++){
+  const state=JSON.parse(f.raws[i]),template=state.groups[0];
+  state.groups.push(...Array.from({length:63},()=>({...template,id:key()})));
+  f.raws[i]=JSON.stringify(state);
+ }
+ const newGroup=key();
+ await f.apis[0].createGroup(newGroup,key(),'Next group',[f.accounts[1]]);
+ await f.deliver(0,1);
+ for(let i=0;i<2;i++){
+  const reopened=chat.createRootChatLedger({owner:f.accounts[i],current:()=>true,now:()=>now,read:async()=>f.raws[i],write:async raw=>{f.raws[i]=raw;}});
+  const groups=(await reopened.snapshot()).groups;
+  assert.equal(groups.length,65);
+  assert(groups.some(group=>group.id===existing));
+  assert(groups.some(group=>group.id===newGroup));
+ }
+});

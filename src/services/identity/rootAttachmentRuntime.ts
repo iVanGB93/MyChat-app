@@ -1,5 +1,5 @@
 import {assertAttachmentFits} from './rootChatLedger';
-import {selections,changeSelections,subscribeAttachmentSelections} from './rootAttachmentSelections';
+import {selections,changeSelections,isDiagnosticSelection,subscribeAttachmentSelections} from './rootAttachmentSelections';
 import {createWssAttachmentStreams,type WssStreamNetwork,type WssStreamOutcome} from './wssAttachmentStreams';
 import {hexToBytes,bytesToHex} from '@noble/hashes/utils.js';
 import {createRootStreamTemporary,hashRootAttachmentFile,reuseRootAttachmentFile,reuseRootStickerFile} from './rootAttachmentFiles';
@@ -25,7 +25,7 @@ import {localRootChat,subscribeRootChatCommitted} from './localRootChat';
 import {createMobileIdentityRecordStore} from './identityRecordStore';
 import {verifyRecord} from './identityProtocol';
 import {createAttachmentTransfer,type AttachmentJob} from './attachmentTransfer';
-import {createMobileAttachmentJobs,publishAttachmentReceiveProgress} from './mobileAttachmentJobs';
+import {createMobileAttachmentJobs,MobileAttachmentJobCapacityError,publishAttachmentReceiveProgress} from './mobileAttachmentJobs';
 import {prepareRootAttachment,readRootAttachmentChunk,readRootAttachmentChunks,writeRootAttachmentChunk,writeRootAttachmentChunks,commitRootAttachmentFile,rootAttachmentFile,removeRootAttachmentSource,readRootAttachmentPreview,saveRootAttachmentPreview,hasRootAttachmentPreview,discardRootRetiredPackage} from './rootAttachmentFiles';
 import {AppState} from 'react-native';
 let activeTimings:(()=>{startedAt:number;observedAt:number;stages:ReturnType<ReturnType<typeof createAttachmentTiming>['snapshot']>})|null=null;
@@ -106,6 +106,7 @@ export function startRootAttachmentRuntime(network:AttachmentRequests&{wss?:WssS
  outgoingCustodian:network.outgoingCustodian,
  canStoreOutgoing:network.canStoreOutgoing,
  measureProcessing:timing.measureSync,
+ decodeBlock:Native?.attachmentDecodeBlock?(base64,bytes)=>timing.measure('decodeBlockNative',()=>Native!.attachmentDecodeBlock!(base64,bytes)):undefined,
  decryptBlock:Native?.attachmentDecryptBlock?(ciphertext,key,aad)=>timing.measure('decryptBlock',()=>Native!.attachmentDecryptBlock!(ciphertext,bytesToHex(key),aad)):undefined,downloadWindow:4,
 uploadWindow:4,
 owner,
@@ -205,7 +206,8 @@ request:(...args)=>{
    const blocked=queued.filter(s=>!s.failed&&snapshot.contacts.some(c=>c.account===s.peer&&c.blocked));
    if(blocked.length){await changeSelections(account,rows=>{for(const row of rows)if(blocked.some(b=>b.id===row.id||b.shared&&b.shared.id===row.shared?.id)){row.failed=true;row.reason='audience';}});return true;}
    const eligible=queued.filter(s=>!removed.includes(s)&&!s.failed&&!snapshot.contacts.find(c=>c.account===s.peer)?.blocked);
-   const pending=eligible.length?eligible[selectionCursor++%eligible.length]:null;
+   const report=eligible.find(row=>row.reason!=='identity'&&isDiagnosticSelection(row));
+   const pending=report??(eligible.length?eligible[selectionCursor++%eligible.length]:null);
    if(pending){
     const batch=pending.shared?eligible.filter(s=>s.shared?.id===pending.shared!.id):[pending];
     // Do not publish a partial audience while another grant is failed or blocked.
@@ -244,7 +246,10 @@ request:(...args)=>{
      for(const row of batch)removeRootAttachmentSource(account,row.id);
      if(pending.shared)removeRootAttachmentSource(account,pending.shared.id);
      return true;
-    }catch(error){preparationDiagnostics.rejected++;
+    }catch(error){
+     // The durable selection stays pending while existing jobs drain.
+     if(error instanceof MobileAttachmentJobCapacityError)return;
+     preparationDiagnostics.rejected++;
      const reason=error instanceof Error&&error.message==='Attachment description is too large; shorten the caption'?'caption' as const:'preparation' as const;
      if(current())await changeSelections(account,rows=>{for(const row of rows)if(batch.some(s=>s.id===row.id)){row.failed=true;row.reason=reason;}});
     }
@@ -301,15 +306,21 @@ request:(...args)=>{
  const offCommitted=subscribeRootChatCommitted((account,revision,state)=>{if(snapshots.committed(account,revision,state))wake();});
  return {runDue:pump.runDue,async recoveryState(sender:string,id:string){
   const account=owner(),generation=epoch;if(!account)return 'complete' as const;
-  const cached=await readAttachmentAdmissionSnapshot(snapshots.read,()=>owner()===account&&epoch===generation);if(!cached)return 'snapshot-unavailable' as const;
-  const message=cached.state.messages.find(m=>m.direction==='incoming'&&m.peer===sender&&m.id===id);
+  // Read the committed target, independently of the worker's cached policy view.
+  const current=()=>owner()===account&&epoch===generation;
+  const state=await readAttachmentAdmissionSnapshot(()=>localRootChat().messageSnapshot(sender,id).catch(()=>null),current);
+  if(!state)return 'snapshot-unavailable' as const;
+  const message=state.messages.find(m=>m.direction==='incoming'&&m.peer===sender&&m.id===id);
   if(!message)return 'descriptor-missing' as const;
-  if(!message.attachment)return 'complete' as const;
+  if(message.deleted||!message.attachment)return 'complete' as const;
   const digest=attachmentDigest(message.attachment.manifest);
-  if(policyRevision!==cached.revision)applyPolicy(cached.state,account,cached.revision);
-  if(!accepted.has(sender)||!allowedJob({owner:account,digest}))return 'policy-held' as const;
+  const contact=state.contacts.find(c=>c.account===sender);
+  const group=message.group&&state.groups?.find(g=>g.id===message.group!.id);
+  if(message.networkCancelledAt!==undefined||contact?.blocked||
+   (message.group?!group?.accepted||!rootGroupAllowed(state,account,sender,message.group):!contact?.accepted))return 'policy-held' as const;
   const job=await store.get(account,digest);
-  if(owner()!==account||epoch!==generation||job&&['complete','cancelled','expired'].includes(job.phase))return 'complete' as const;
+  if(!current()||job&&['complete','cancelled','expired'].includes(job.phase))return 'complete' as const;
+  if(message.status==='delivered'&&!job)return 'complete' as const; // Completed jobs can be retired.
   if(!job)return 'job-missing' as const;
   if(!attachmentCanAdvance(job,attachmentRouteSnapshot(network,!!streams||!!wss),Date.now()))return 'route-unavailable' as const;
   if(job.next>Date.now())return 'retry-pending' as const;

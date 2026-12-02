@@ -12,7 +12,7 @@ test('message rows skip equivalent projections but repaint changed receipts, hig
  assert.equal(compare(previous,{...previous,message:structuredClone(previous.message),quoted:{...previous.quoted}}),true);
  for(const next of [{...previous,message:{...previous.message,status:'delivered'}},{...previous,highlighted:true},{...previous,quoted:{...previous.quoted,text:'edited'}},{...previous,onJump:()=>{}}])assert.equal(compare(previous,next),false);
 });
-test('wide video previews fit the bubble border in both directions',()=>{
+test('portrait, square and landscape media share the same bubble sizing in both directions',()=>{
  const native={StyleSheet:{create:styles=>styles},View:'View',Text:'Text',Pressable:'Pressable'};
  const layout=evaluate('src/components/chat/message-bubble-styles.ts',name=>name==='react-native'?native:require('./helpers/theme.cjs'));
  const react={createElement:(type,props,...children)=>({type,props,children}),memo:component=>component,useMemo:fn=>fn(),useState:()=>[undefined,()=>{}]};
@@ -22,14 +22,48 @@ test('wide video previews fit the bubble border in both directions',()=>{
   '../../modules/messaging':{pendingMessages:{layoutCallback:()=>undefined}},
  }[name]??{}));
  function bubble(tree){if(tree?.type==='Pressable')return tree;for(const child of tree?.children??[]){const match=bubble(child);if(match)return match;}}
- const preview={width:1920,height:1080};
- for(const direction of ['incoming','outgoing']){
-  const row=render({message:{id:'video',direction,localMedia:{mime:'video/mp4',name:'video.mp4',preview}},time:'6:03'});
+ for(const direction of ['incoming','outgoing'])for(const mime of ['video/mp4','image/jpeg'])for(const preview of [
+  {width:1080,height:1920},{width:1080,height:1080},{width:1920,height:1080},
+ ]){
+  const row=render({message:{id:'media',direction,localMedia:{mime,name:'Media',preview}},time:'6:03'});
   const style=Object.assign({},...bubble(row).props.style.filter(Boolean));
   assert.equal(style.width-2*(style.paddingHorizontal+style.borderWidth),layout.mediaPreviewWidth(preview));
+  assert.equal(layout.mediaPreviewStyle(preview).aspectRatio,preview.width/preview.height);
   assert.equal(layout.messageBubbleStyles.videoBubble.maxWidth,'100%');
   assert.equal(layout.messageBubbleStyles.videoBubble.borderTopRightRadius,style.borderRadius-style.paddingHorizontal-style.borderWidth);
  }
+});
+test('the shared media bubble measures local video frames and falls back from a broken photo thumbnail',()=>{
+ const native={StyleSheet:{create:styles=>styles},Pressable:'Pressable',View:'View'};
+ const layout=evaluate('src/components/chat/message-bubble-styles.ts',name=>name==='react-native'?native:require('./helpers/theme.cjs'));
+ const state=[];let stateIndex=0;
+ const react={createElement:(type,props,...children)=>({type,props,children}),useEffect:()=>{},useMemo:fn=>fn(),
+  useState:initial=>{const i=stateIndex++;if(!(i in state))state[i]=initial;return [state[i],value=>state[i]=value];}};
+ let thumbnail=null,videoRequest,measured;
+ const {default:render}=evaluate('src/components/RootAttachmentBubble.tsx',name=>({
+  react,'react-native':native,'expo-image':{Image:'Image'},'./chat/message-bubble-styles':layout,
+  '../localization/language':{t:text=>text},'../contexts/ThemeContext':{useTheme:()=>({colors:{}})},
+  '../modules/identity':{localAccount:{status:()=>({account:'owner'})}},'../modules/media':{attachmentTransferPresentation:()=>null},
+  '../modules/messaging':{hasConfirmedDelivery:()=>true},'../modules/ui/transferState':{useReceivingProgress:()=>[null,0]},
+  './chat/useAttachmentFile':{useAttachmentFile:()=>({uri:'file://original'}),useAttachmentPreview:()=>thumbnail},
+  './chat/useChatMediaViewer':{chatMediaKind:mime=>mime.split('/')[0]},'./chat/useMotionPhoto':{useMotionPhoto:()=>null},
+  './chat/useLocalVideoThumbnail':{useLocalVideoThumbnail:(_owner,digest)=>{videoRequest=digest;return {uri:digest?'data:image/jpeg;base64,frame':null};}},
+ }[name]??{}));
+ function bubble(mime,size){
+  stateIndex=0;
+  return render({message:{id:'media'},media:{fileKey:'key',bytes:1,mime},mediaSize:size,onMediaSize:value=>measured=value}).children[0];
+ }
+ const video=bubble('video/mp4'),frame=video.children[0];
+ assert.equal(videoRequest,'key');assert.equal(frame.props.contentFit,'contain');
+ frame.props.onLoad({source:{width:247,height:440}});
+ assert.deepEqual(measured,{width:247,height:440});
+ const style=Object.assign({},...bubble('video/mp4',measured).props.style);
+ assert.equal(style.aspectRatio,247/440);assert.equal(style.width,layout.mediaPreviewWidth(measured));
+ thumbnail='file://thumbnail';
+ const photo=bubble('image/jpeg').children[0];
+ assert.equal(photo.props.source.uri,thumbnail);assert.equal(videoRequest,undefined);
+ photo.props.onError();
+ assert.equal(bubble('image/jpeg').children[0].props.source.uri,'file://original');
 });
 test('an identical measured time/status footer is available on the next row’s first render',()=>{
  let scale=1,updates=0;

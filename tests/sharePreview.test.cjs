@@ -17,6 +17,7 @@ function fixture(items,thumbnail=async()=>null,options={}){
   '../../theme':require('./helpers/theme.cjs'),'../../contexts/ThemeContext':{useTheme:()=>({colors:{}})},'../../modules/ui/openAttachmentPreview':{},
   '../../modules/identity':{localAccount:{status:()=>({account:'owner',state:'unlocked'})}},'../../modules/media':{attachmentDigest:m=>m.id,attachmentContentDigest:m=>m.id},
   './useAttachmentFile':{useAttachmentFile:options.readFile??(()=>null),useAttachmentPreview:options.readPreview??(()=>null)},'../ui/ScreenHeader':{default:'Header'},
+  './useMotionPhoto':{useMotionPhoto:()=>undefined},
   '../ui/KeyboardForm':{KeyboardAvoidingScreen:'Screen',KeyboardAwareTextInput:'Caption'},'../ui/StatusBarFade':{default:'StatusFade'},'./photo-editor':{default:'Editor'},
  };
  const api={};new Function('exports','require',code)(api,n=>{const localized=require('./helpers/localization.cjs')(n);if(localized)return localized;assert(n in imports,n);return imports[n];});

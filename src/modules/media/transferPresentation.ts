@@ -2,6 +2,8 @@ import {attachmentBlockBytes,attachmentDigest} from '../../services/identity/att
 import {hasConfirmedDelivery} from '../../services/identity/rootMessageStatus';
 import type {RootChatMessage} from '../../services/identity/rootChatTypes';
 
+export const attachmentTransferExpiry=(message:RootChatMessage)=>message.attachment?.manifest.expires;
+
 /** Translate active transfer state for UI controls. Saved media uses the storage API. */
 export function attachmentTransferPresentation(message:RootChatMessage){
  const manifest=message.attachment?.manifest;

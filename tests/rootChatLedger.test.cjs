@@ -286,6 +286,10 @@ test('status icons distinguish custody, complete media, read and expired custody
  assert.equal(status.rootMessageStatus({...m,attachment:{}},100),'pending');assert.equal(status.rootMessageStatus({...m,attachment:{},attachmentStoredUntil:200},100),'stored');
  assert.equal(status.rootMessageStatus({...m,attachment:{},read:true},100),'pending');assert.equal(status.rootMessageStatus({...m,status:'delivered'},100),'delivered');assert.equal(status.rootMessageStatus({...m,status:'delivered',read:true},100),'read');
  assert.equal(status.rootMessageStatus({...m,attachment:{},deliveredAt:99,read:true},300),'read');
+ const avatar={...m,attachment:{},attachmentStoredUntil:200};
+ assert.equal(status.messagePresentationStatus(avatar,199,200),'stored');
+ assert.equal(status.messagePresentationStatus(avatar,200,200),'expired');
+ assert.equal(status.messagePresentationStatus({...avatar,deliveredAt:199,read:true},300,200),'read');
  assert.deepEqual(['pending','stored','delivered','read'].map(status.deliveryStatusIcon),['time-outline','checkmark','checkmark-done','checkmark-done']);
 });
 
@@ -391,3 +395,13 @@ test('locking during a warm queued network query prevents its cached result esca
  await ledger.removeSavedContact(b);
  await ledger.configure(b,{accepted:true});await ledger.deleteChats([b]);await ledger.configure(b,{accepted:true});await assert.rejects(ledger.removeSavedContact(b),/Clear that chat first/);assert.equal((await ledger.snapshot()).contacts.length,1);
  });
+
+test('adding a 501st contact preserves existing contacts and reopens normally',async()=>{
+ const contacts=Array.from({length:500},(_,i)=>({account:'axonic:1:'+i.toString(16).padStart(64,'0'),alias:'',blocked:false,accepted:true}));
+ let raw=JSON.stringify({version:1,messages:[],contacts});
+ const open=()=>out.createRootChatLedger({owner:a,now:()=>100000,current:()=>true,read:async()=>raw,write:async value=>{raw=value;}});
+ await open().configure(b,{alias:'New contact',accepted:true});
+ const after=(await open().snapshot()).contacts;
+ assert.deepEqual(after.slice(0,500),contacts);
+ assert.equal(after[500].alias,'New contact');
+});

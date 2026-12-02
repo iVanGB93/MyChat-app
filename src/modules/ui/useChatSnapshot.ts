@@ -2,6 +2,7 @@ export {useConversationIndex} from './useConversationPages';
 export {createChatReplyLookup} from './chatReplyLookup';
 export {retainEqual as retainEqualChatProps} from '../../services/identity/sharedState';
 import {useGroupSnapshot} from './useGroupSnapshot';
+export {useGroupSnapshot} from './useGroupSnapshot';
 import {useConversationSelection,useConversationSummaries,useConversationWindow} from './useConversationPages';
 import {readProfileAvatar,readSharedAvatar,subscribeSharedAvatars} from '../storage';
 import {useCallback,useEffect,useState,useMemo,useRef} from 'react';
@@ -56,8 +57,23 @@ function useAvatarUris(peers:string,enabled:boolean){
  const accounts=useMemo(()=>peers?peers.split(','):[],[peers]);
  const [avatars,setAvatars]=useState<{owner:string|null;uris:Record<string,string|null>}>(()=>{const uris:Record<string,string|null>={};if(owner)for(const peer of accounts){const value=avatarSnapshots.peek(owner,peer);if(value!==undefined)uris[peer]=value;}return {owner,uris};});
  useEffect(()=>{if(!enabled||!foreground||!owner||!accounts.length)return;let active=true,revision=0;
-  const refresh=async()=>{const version=++revision,pairs=await Promise.all(accounts.map(async peer=>[peer,await avatarSnapshots.read(owner,peer)] as const));if(active&&version===revision)setAvatars(previous=>previous.owner===owner&&Object.keys(previous.uris).length===pairs.length&&pairs.every(([peer,uri])=>previous.uris[peer]===uri)?previous:{owner,uris:Object.fromEntries(pairs)});};
-  void refresh().catch(()=>{});const off=subscribeSharedAvatars(change=>{if(!change||change.owner===owner&&accounts.includes(change.peer))void refresh().catch(()=>{});});return()=>{active=false;off();};
+  const revisions=new Map<string,number>(),selected=new Set(accounts);
+  const refresh=async(targets:readonly string[])=>{
+   const version=++revision;
+   const pairs=await Promise.allSettled(targets.map(peer=>{revisions.set(peer,version);return avatarSnapshots.read(owner,peer).then(uri=>({peer,uri}));}));
+   if(!active||localAccount.status().state!=='unlocked'||localAccount.status().account!==owner)return;
+   setAvatars(previous=>{
+    if(!active)return previous;
+    const existing=previous.owner===owner?previous.uris:noAvatars;
+    let uris=existing;
+    for(const pair of pairs)if(pair.status==='fulfilled'){
+     const {peer,uri}=pair.value;if(revisions.get(peer)!==version||uris[peer]===uri)continue;
+     if(uris===existing)uris={...existing};uris[peer]=uri;
+    }
+    return uris===existing&&previous.owner===owner?previous:{owner,uris};
+   });
+  };
+  void refresh(accounts);const off=subscribeSharedAvatars(change=>{if(!change)void refresh(accounts);else if(change.owner===owner&&selected.has(change.peer))void refresh([change.peer]);});return()=>{active=false;off();};
  },[enabled,foreground,owner,accounts]);
  return peers&&owner&&avatars.owner===owner?avatars.uris:noAvatars;
 }

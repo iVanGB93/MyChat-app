@@ -188,9 +188,10 @@ const previewRetention=10*86400000;
 let previewSweptAt=0;
 function thumbnailFile(owner:string,digest:string){checkPath(owner,digest);return new File(Paths.document,'axonic-own-attachments-v1',owner.slice(9),'previews',digest+'.jpg');}
 export function rootAttachmentPreviewUri(owner:string,digest:string){
- try{const preview=thumbnailFile(owner,digest);if(!preview.exists)return null;
-  const now=Date.now(),seen=new File(preview.parentDirectory,digest+'.seen');
-  if(!seen.exists||now-(seen.modificationTime??0)>=86400000)seen.write('');
+ try{const preview=thumbnailFile(owner,digest);if(!preview.exists||preview.size===0)return null;
+  try{const now=Date.now(),seen=new File(preview.parentDirectory,digest+'.seen');
+   if(!seen.exists||now-(seen.modificationTime??0)>=86400000)seen.write('');
+  }catch{/* Usage tracking is best effort. */}
   return preview.uri;
  }catch{return null;}
 }
@@ -206,7 +207,7 @@ function storeThumbnail(owner:string,digest:string,data:Uint8Array){
  }
  attachmentContentChanged();
 }
-export function hasRootAttachmentPreview(job:AttachmentJob){return thumbnailFile(job.owner,attachmentContentDigest(job.descriptor.manifest)).exists;}
+export function hasRootAttachmentPreview(job:AttachmentJob){const file=thumbnailFile(job.owner,attachmentContentDigest(job.descriptor.manifest));return file.exists&&file.size>0;}
 export async function readRootAttachmentPreview(job:AttachmentJob){
  const file=new File(payloadFolder(job.owner,job.digest),'preview-wire');return file.exists?file.textSync():null;
 }
@@ -239,34 +240,42 @@ function previewOutcome(outcome:'ready'|'timeout'|'unsupported'|'failed'|'too-la
  if(typeof __DEV__!=='undefined'&&__DEV__)console.info('[Axonic attachment preview]',outcome);
 }
 async function prepareRootThumbnail(content:File,mime:string){
- if(thumbnailFlight||!/^image\/(jpeg|png|webp|heic|heif|avif)$|^video\//.test(mime))return null;
+ if(thumbnailFlight||!/^image\/(jpe?g|png|webp|heic|heif|avif)$|^video\//.test(mime))return null;
  thumbnailFlight=true;
  let expired=false,timer:ReturnType<typeof setTimeout>|undefined;
- const render=buildRootThumbnail(content,mime).then(result=>{
+ const render=buildRootThumbnail(content,mime,()=>!expired).then(result=>{
   if(expired){result?.bytes.fill(0);return null;}
   return result;
  }).finally(()=>{thumbnailFlight=false;});
  try{
   return await Promise.race([render,new Promise<null>(resolve=>{
-   timer=setTimeout(()=>{expired=true;previewOutcome('timeout');resolve(null);},1200);
+   timer=setTimeout(()=>{expired=true;previewOutcome('timeout');resolve(null);},2200);
   })]);
  }finally{clearTimeout(timer);}
 }
-async function buildRootThumbnail(content:File,mime:string){
+async function buildRootThumbnail(content:File,mime:string,current:()=>boolean){
  const temps:File[]=[];
  try{
   let uri=content.uri;
   if(mime.startsWith('video/')){
    const frame=await sharedMediaNative?.videoThumbnail?.(uri);
+   if(!current())return null;
    if(!frame?.startsWith('data:image/jpeg;base64,')){previewOutcome('unsupported');return null;}
    const temporary=new File(content.parentDirectory,'video-preview-input.jpg');temporary.write(toByteArray(frame.slice(23)));
    temps.push(temporary);uri=temporary.uri;
   }
   const {manipulateAsync,SaveFormat}=await import('expo-image-manipulator');
-  for(const width of [240,160]){
-   const result=await manipulateAsync(uri,[{resize:{width}}],{compress:.55,format:SaveFormat.JPEG,base64:true});
+  let aspect=1;
+  const maxBase64Bytes=4*Math.ceil(ATTACHMENT_PREVIEW_MAX_BYTES/3);
+  for(const [width,compress] of [[288,.69],[232,.63],[168,.57],[104,.50]]){
+   if(!current())return null;
+   const target=Math.max(1,Math.min(width,Math.floor(480*aspect)));
+   const result=await manipulateAsync(uri,[{resize:{width:target}}],{compress,format:SaveFormat.JPEG,base64:true});
    temps.push(new File(result.uri));
-   if(result.base64&&result.base64.length<=8000&&result.height<=512){
+   if(!current())return null;
+   if(!Number.isSafeInteger(result.width)||!Number.isSafeInteger(result.height)||result.width<1||result.height<1)continue;
+   aspect=result.width/result.height;
+   if(result.base64&&result.base64.length<=maxBase64Bytes&&Math.max(result.width,result.height)<=512){
     const bytes=toByteArray(result.base64);
     if(bytes.length<=ATTACHMENT_PREVIEW_MAX_BYTES){previewOutcome('ready');return {width:result.width,height:result.height,bytes};}
    }

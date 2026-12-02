@@ -1,5 +1,6 @@
 package expo.modules.axonicappupdate
 
+import android.Manifest
 import android.app.Activity
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
@@ -8,6 +9,7 @@ import android.content.ContentUris
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.provider.OpenableColumns
 import android.net.Uri
 import android.os.Build
@@ -44,20 +46,36 @@ class AxonicMediaStoreModule : Module() {
     Name("AxonicMediaStore")
     Constant("supported") { Build.VERSION.SDK_INT >= 29 }
     Constant("singleCopy") { Build.VERSION.SDK_INT >= 29 }
-    AsyncFunction("recentPhotos") {
-      if (Build.VERSION.SDK_INT < 29) return@AsyncFunction emptyList<Map<String, Any>>()
+    AsyncFunction("recentPhotos") { offset: Int ->
+      require(offset >= 0)
+      val fullPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+      val access = when {
+        context.checkSelfPermission(fullPermission) == PackageManager.PERMISSION_GRANTED -> "full"
+        Build.VERSION.SDK_INT >= 34 && context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED -> "limited"
+        else -> "none"
+      }
+      val pageSize = 36
+      fun page(photos: List<Map<String, Any>>, nextOffset: Int? = null) =
+        mapOf("photos" to photos, "nextOffset" to nextOffset, "access" to access)
+      if (Build.VERSION.SDK_INT < 29) return@AsyncFunction page(emptyList())
       val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
       val fields = arrayOf("_id", "mime_type", "_display_name", "_size", "width", "height")
       val query = Bundle().apply {
-        putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf("date_added", "_id"))
-        putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
-        putInt(ContentResolver.QUERY_ARG_LIMIT, 12)
+        if (Build.VERSION.SDK_INT >= 36) putBoolean(MediaStore.QUERY_ARG_MEDIA_STANDARD_SORT_ORDER, true)
+        else {
+          putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf("date_added", "_id"))
+          putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+        }
+        putInt(ContentResolver.QUERY_ARG_OFFSET, offset)
+        putInt(ContentResolver.QUERY_ARG_LIMIT, pageSize + 1)
       }
       // MediaStore applies the app's current access. Opening the camera never asks for broad access.
       try {
         resolver.query(collection, fields, query, null)?.use { cursor ->
-          buildList<Map<String, Any>> {
-            while (size < 12 && cursor.moveToNext()) {
+          var scanned = 0
+          val photos = buildList<Map<String, Any>> {
+            while (scanned < pageSize && cursor.moveToNext()) {
+              scanned++
               val mime = cursor.getString(1)?.takeIf { it.startsWith("image/") } ?: continue
               add(mapOf("uri" to ContentUris.withAppendedId(collection, cursor.getLong(0)).toString(),
                 "mimeType" to mime, "fileName" to (cursor.getString(2) ?: "Photo"),
@@ -65,8 +83,9 @@ class AxonicMediaStoreModule : Module() {
                 "height" to cursor.getInt(5), "type" to "image"))
             }
           }
-        } ?: emptyList<Map<String, Any>>()
-      } catch (_: SecurityException) { emptyList<Map<String, Any>>() }
+          page(photos, if (cursor.moveToNext()) offset + scanned else null)
+        } ?: page(emptyList())
+      } catch (_: SecurityException) { page(emptyList()) }
     }
     AsyncFunction("pickMedia") { promise: Promise ->
       val activity = requireNotNull(appContext.currentActivity)
@@ -258,7 +277,7 @@ class AxonicMediaStoreModule : Module() {
           val intent = requireNotNull(result.data)
           val uris = intent.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri } }
             ?: listOf(requireNotNull(intent.data))
-          require(uris.size in 1..4) { "Choose up to four attachments" }
+          require(uris.size in 1..24) { "Choose up to 24 attachments at a time." }
           val assets = uris.map { uri ->
             require(uri.scheme == "content")
             resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)

@@ -8,6 +8,7 @@ import {groupPhotoUri} from '../../components/chat/group-photo';
 import {useChatActivity} from '../../modules/ui/useChatActivity';
 import {useChatListSnapshot as useOwnChat} from '../../modules/ui/useChatSnapshot';
 import {messagePresentationStatus} from '../../modules/messaging';
+import {attachmentTransferExpiry} from '../../modules/media';
 import {ThemedAlert as Alert} from '../../components/ui/ThemedAlert';
 import ChatAvatarActionModal from '../../components/chat/chat-avatar-action-modal';
 import {shortIdentity} from '../../modules/identity';
@@ -50,6 +51,7 @@ export default function ChatList({navigation}:Screen<'Tabs'>){
    .filter(c=>!hidden.has(c.account));
  },[state.contacts,state.groups,state.hiddenChats]);
  const contacts=useMemo(()=>[...directory].sort((a,b)=>(summaries[b.account]?.last?.at??0)-(summaries[a.account]?.last?.at??0)),[directory,summaries]);
+ const avatarExpirations=useMemo(()=>new Map(state.messages.flatMap(m=>m.group&&isGroupAvatarFile(m.attachment)?[[m.id,attachmentTransferExpiry(m)] as const]:[])),[state.messages]);
  const separator=useCallback(()=><View style={[listStyles.separator,{backgroundColor:colors.divider}]}/>,[colors.divider]);
 
 
@@ -72,9 +74,9 @@ export default function ChatList({navigation}:Screen<'Tabs'>){
 
     lastMsgContent={c.blocked?t('Blocked'):!c.accepted?(c.account.startsWith('group:')?t("Group invitation"):t("Message request")):m?.deleted?t("Message deleted"):m?.attachment?(c.account.startsWith('group:')&&isGroupAvatarFile(m.attachment)?t('Group avatar'):m.attachment.caption||attachmentLabel(m.attachment)):parseSticker(m?.text??'')?t("Sticker"):m?.text??null} lastMsgTime={m?formatHistoryTime(m.at):null}
 
-    lastMsgFromMe={m?.direction==='outgoing'} lastMsgStatus={m?messagePresentationStatus(m):undefined} unread={summary?.unread??0} typingLabel={activity.typing.includes(c.account)?t("Typing…"):null} isMuted={c.muted===true} selectionMode={selected.size>0} selected={selected.has(c.account)} Colors={colors}
+    lastMsgFromMe={m?.direction==='outgoing'} lastMsgStatus={m?messagePresentationStatus(m,Date.now(),avatarExpirations.get(m.id)):undefined} unread={summary?.unread??0} typingLabel={activity.typing.includes(c.account)?t("Typing…"):null} isMuted={c.muted===true} selectionMode={selected.size>0} selected={selected.has(c.account)} Colors={colors}
 
-    onOpen={openChat} onAvatarPress={setAvatarPeer} onLongPress={toggle} onToggleSelection={toggle} onMarkRead={markOneRead} onCall={openCall}/>;}}/>),[contacts,colors,state,summaries,separator,activity.online,activity.typing,selected,openChat,toggle,markOneRead,openCall,listTop,bottomClearance,error,loading,languageSnapshot()]);
+    onOpen={openChat} onAvatarPress={setAvatarPeer} onLongPress={toggle} onToggleSelection={toggle} onMarkRead={markOneRead} onCall={openCall}/>;}}/>),[contacts,colors,state,summaries,avatarExpirations,separator,activity.online,activity.typing,selected,openChat,toggle,markOneRead,openCall,listTop,bottomClearance,error,loading,languageSnapshot()]);
 
  return <View style={{flex:1,backgroundColor:colors.background}}>
 

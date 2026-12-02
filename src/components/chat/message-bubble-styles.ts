@@ -3,10 +3,12 @@ import {Font,Spacing,Radius} from '../../theme';
 export const CHAT_STICKER_SIZE = 150;
 const defaultPhotoWidth = 220;
 const mediaPanelInset = 3; // 1-point outer border and 2-point media padding.
-export type ChatPhotoSize = {width:number;height:number};
-export const mediaPreviewWidth = (shape?:ChatPhotoSize) =>
+export type ChatMediaSize = {width:number;height:number};
+export const mediaPreviewWidth = (shape?:ChatMediaSize) =>
   shape ? Math.min(248, 268 * shape.width / shape.height) : defaultPhotoWidth;
-export const mediaMessageWidth = (shape?:ChatPhotoSize) =>
+export const mediaPreviewStyle = (shape?:ChatMediaSize) =>
+  shape ? {width:mediaPreviewWidth(shape),aspectRatio:shape.width/shape.height} : undefined;
+export const mediaMessageWidth = (shape?:ChatMediaSize) =>
   mediaPreviewWidth(shape) + 2 * mediaPanelInset;
 export const messageBubbleStyles = StyleSheet.create({
   stickerImage: { width: CHAT_STICKER_SIZE, height: CHAT_STICKER_SIZE },

@@ -59,9 +59,10 @@ test('oversized requests and bounded concurrency cannot cause unbounded queued w
 });
 
 test('full directories retain prior revision anchors and still allow existing owners to renew',async()=>{
- const a=identity(),rows=Array.from({length:dir.DIRECTORY_LIMIT},()=>{const r=identity();return {...packet(r),availableUntil:time+100};});
+ const a=identity(),overflow=identity(),rows=Array.from({length:511},()=>{const r=identity();return {...packet(r),availableUntil:time+100};});
  const retained=rows[0],service=dir.createIdentityDirectory({now:()=>time,current:()=>true,store:{transaction:async f=>f(rows)}});
- assert.equal(await status(service.receive(a.record.account,put(a))),'full');assert.equal(rows.length,dir.DIRECTORY_LIMIT);
+ assert.equal(await status(service.receive(a.record.account,put(a))),'stored');
+ assert.equal(await status(service.receive(overflow.record.account,put(overflow))),'full');assert.equal(rows.length,512);
  assert.equal(await status(service.receive(retained.record.account,put(retained))),'stored');
 });
 

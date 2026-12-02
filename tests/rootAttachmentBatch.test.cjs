@@ -3,6 +3,7 @@ function fixture(){
  const rows=new Map(),staged=new Map(),removed=[];let seq=0,fail=false;const groupMessages=[],feedback=[];const status={account:'owner',state:'unlocked'};
  const out={},deps=name=>{
   if(name==='./rootAttachmentSelections')return out;
+  if(name==='./attachmentSelectionLimits')return {ATTACHMENT_BATCH_LIMIT:24};
   if(name.includes('async-storage'))return {default:{getItem:async k=>rows.get(k),setItem:async(k,v)=>rows.set(k,v)}};
   if(name.includes('axonic-nearby'))return {default:{identityRandomBytes:async()=>String(++seq).padStart(64,'0')}};
   if(name==='./attachmentChanges')return {attachmentChanged(){}};
@@ -20,7 +21,7 @@ function fixture(){
   if(name==='./rootMediaExport')return {startRootMediaExport:()=>({stop(){}})};
   if(name==='../workPump')return {createWorkPump:()=>({wake(){},stop(){}})};
   if(name==='../../modules/storage/chatStore')return {subscribeOwnChatWrites:()=>()=>{}};
-  if(name==='./identityProtocol')return {validAccountId:p=>['owner','peer','other'].includes(p)};
+  if(name==='./identityProtocol')return {validAccountId:p=>['owner','peer','other'].includes(p)||/^member[0-8]$/.test(p)};
   if(name==='./rootAttachmentFiles')return {restageRootAttachmentSource:(owner,id,previous,shared)=>{staged.set(shared??id,'file://retained-'+previous);},stageRootAttachmentSource:(owner,id,uri,shared)=>{if(fail&&uri==='file://two')throw Error('Disk full');staged.set(shared??id,uri);},removeRootAttachmentSource:(owner,id)=>{removed.push(id);staged.delete(id);}};
   return {};
  };
@@ -34,6 +35,35 @@ for(const version of [1,2])test(`diagnostic v${version} queues once and retries 
  assert.equal((await f.out.selections('owner')).length,1);assert.equal(f.staged.size,1);
  await assert.rejects(f.out.queueRootAttachmentSource('other','file://report',name,'application/json','owner',undefined,'Report',id),/conflict/);
 });
+test('four pending attachments do not block a voice message or a diagnostic report',async()=>{
+ const f=fixture();
+ for(let i=0;i<4;i++)await f.out.queueRootAttachmentSource('peer',`file://photo-${i}`,'Photo','image/jpeg','owner');
+ await f.out.changeSelections('owner',rows=>{rows[0].failed=true;rows[1].reason='identity';});
+ const previous=await f.out.selections('owner');
+ const voiceId=await f.out.queueRootAttachmentSource('peer','file://voice','Voice message.m4a','audio/mp4','owner');
+ const reportId='a'.repeat(64);
+ await f.out.queueRootAttachmentSource('peer','file://report',f.out.diagnosticAttachmentName(reportId),'application/json','owner',undefined,'Report',reportId);
+ const rows=await f.out.selections('owner');
+ assert.deepEqual(rows.slice(0,4),previous);
+ assert.deepEqual(rows.slice(4).map(row=>row.id),[voiceId,reportId]);
+ assert.equal(f.staged.size,6);
+});
+test('diagnostic reports have reserved queue space and retry by ID even at capacity',async()=>{
+ const f=fixture();
+ const queueRegular=()=>f.out.queueRootAttachmentSource('peer','file://photo','Photo','image/jpeg','owner');
+ const queueReport=id=>f.out.queueRootAttachmentSource('peer','file://report',f.out.diagnosticAttachmentName(id),'application/json','owner',undefined,'Report',id);
+ const first='a'.repeat(64),second='b'.repeat(64);
+ for(let i=0;i<128;i++)await queueRegular();
+ await assert.rejects(queueRegular(),/Finish or remove a pending attachment/);
+ assert.equal(await queueReport(first),first);
+ assert.equal(await queueReport(second),second);
+ assert.equal(await queueReport(first),first);
+ await assert.rejects(queueReport('c'.repeat(64)),/Finish or remove a pending attachment/);
+ const rows=await f.out.selections('owner');
+ assert.deepEqual(rows.filter(f.out.isDiagnosticSelection).map(row=>row.id),[first,second]);
+ assert.equal(rows.length,130);
+ assert.equal(f.staged.size,130);
+});
 test('diagnostic naming rejects a different ID, version, MIME or path before staging',async()=>{
  for(const [name,mime] of [[`axonic-diagnostic-v2-${'b'.repeat(64)}.json`,'application/json'],[`axonic-diagnostic-v3-${'a'.repeat(64)}.json`,'application/json'],[`axonic-diagnostic-v2-${'a'.repeat(64)}.json`,'text/plain'],['../report.json','application/json']]){
   const f=fixture();await assert.rejects(f.out.queueRootAttachmentSource('peer','file://report',name,mime,'owner',undefined,'Report','a'.repeat(64)),/Invalid diagnostic attachment/);assert.equal(f.staged.size,0);assert.equal(f.rows.size,0);
@@ -44,6 +74,19 @@ test('reviewed batch commits all selections together and preserves captions',asy
  const rows=JSON.parse([...f.rows.values()][0]);assert.equal(rows.length,2);assert.equal(rows[0].caption,'First');assert.equal(f.staged.size,2);
 });
 
+test('a 24-file group batch counts shared files once and preserves every recipient',async()=>{
+ const f=fixture(),peers=Array.from({length:9},(_,i)=>'member'+i);
+ const items=Array.from({length:24},(_,i)=>({uri:'file://photo-'+i,name:'Photo',mime:'image/jpeg'}));
+ const audience={owner:'owner',peers,group:{id:'g',revision:1}};
+ await f.out.queueRootAttachmentBatch({owner:'owner',peer:'',items,audience});
+ const rows=await f.out.selections('owner');
+ assert.equal(rows.length,216);
+ assert.equal(f.staged.size,24);
+ assert.equal(new Set(rows.map(r=>r.shared.id)).size,24);
+ for(const peer of peers)assert.equal(rows.filter(r=>r.peer===peer).length,24);
+ await assert.rejects(f.out.queueRootAttachmentBatch({owner:'owner',peer:'',items:[...items,items[0]],audience}),/Too many attachments/);
+ assert.deepEqual(await f.out.selections('owner'),rows);
+});
 test('group preparation shares one source per item even with offline recipients and no custodian',async()=>{
  for(const capable of [[],['peer','relay'],['peer','other'],['peer','other','relay']]){
   const f=fixture(),runtime=f.out.startRootAttachmentRuntime({peers:()=>capable,sharedPeers:()=>capable,request:async()=>null});

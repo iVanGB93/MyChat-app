@@ -1,5 +1,10 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),ts=require('typescript');
-const mod={};new Function('exports',ts.transpileModule(fs.readFileSync('src/modules/ui/sharedContent.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(mod);
+const mod={};new Function('exports','require',ts.transpileModule(fs.readFileSync('src/modules/ui/sharedContent.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(mod,name=>{
+ if(name.endsWith('/language'))return {t:(source,values)=>source.replace('{0}',values[0])};
+ if(name.endsWith('/attachmentProtocol'))return {ATTACHMENT_MAX_BYTES:250*1024*1024};
+ if(name.endsWith('/attachmentSelectionLimits'))return require('./helpers/attachment.cjs').load('attachmentSelectionLimits');
+ throw Error(name);
+});
 test('shared text preserves content and does not duplicate the extracted URL',()=>{
  assert.deepEqual(mod.sharedItems({text:'Look https://example.com',webUrl:'https://example.com'}),[{text:'Look https://example.com'}]);
  assert.deepEqual(mod.sharedItems({webUrl:'https://example.com'}),[{text:'https://example.com'}]);
@@ -8,8 +13,12 @@ test('multiple local shared files retain their names, types and order',()=>{
  const files=[{path:'file:///cache/a.jpg',fileName:'a.jpg',mimeType:'image/jpeg',size:3},{path:'content://provider/b',fileName:'b.pdf',mimeType:'application/pdf'}];
  assert.deepEqual(mod.sharedItems({files}),files.map(f=>({uri:f.path,name:f.fileName,mime:f.mimeType,...(f.size!=null?{size:f.size}:{})})));
 });
+test('a full 24-file Android share retains every attachment',()=>{
+ const files=Array.from({length:24},(_,i)=>({path:'content://photos/'+i,fileName:i+'.jpg',mimeType:'image/jpeg'}));
+ assert.deepEqual(mod.sharedItems({files}).map(item=>item.uri),files.map(file=>file.path));
+});
 test('unsupported paths, oversize files, empty shares and excessive batches fail before sending',()=>{
- for(const input of [{},{files:[null]},{files:[{path:'file:///x',size:NaN}]},{files:[{path:'https://example.com/x'}]},{files:[{path:'file:///x',size:0}]},{files:[{path:'file:///x',size:251*1024*1024}]},{files:Array(5).fill({path:'file:///x'})}])assert.throws(()=>mod.sharedItems(input));
+ for(const input of [{},{files:[null]},{files:[{path:'file:///x',size:NaN}]},{files:[{path:'https://example.com/x'}]},{files:[{path:'file:///x',size:0}]},{files:[{path:'file:///x',size:251*1024*1024}]},{files:Array(25).fill({path:'file:///x'})}])assert.throws(()=>mod.sharedItems(input));
 });
 test('partial failure retries only remaining items and pins account and recipient',async()=>{
  const batch=mod.sharedBatch([{text:'a'},{text:'b'}]),sent=[];let fail=true;

@@ -15,7 +15,8 @@ import {isSingleCustodianRoute} from './deliveryEvidence.ts';
 // Counts bound metadata work, not ordinary sharing. Byte reservations remain
 // the primary storage budget; group recipients share one content reservation.
 export const ATTACHMENT_CUSTODY_LIMITS={records:4096,contents:1024,senderContents:256} as const;
-export function createAttachmentCustody(d:{owner:string;store:AttachmentStore;records:IdentityRecordStore;now():number;current():boolean;maxBytes?:number;encoding?:AttachmentEncoding;scoreChanged?():void;trial?(event:TrialObservation):void}){
+export function createAttachmentCustody(d:{owner:string;store:AttachmentStore;records:IdentityRecordStore;now():number;current():boolean;maxBytes?:number;encoding?:AttachmentEncoding;scoreChanged?():void;trial?(event:TrialObservation):void;
+ sendReceipt?(sender:string,device:string,raw:string):Promise<unknown>}){
  const meter=createContributionMeter(d.now,d.scoreChanged);
  let queued=0,bulkQueued=0;const maxBytes=d.maxBytes??64*1024*1024;
  if(!Number.isSafeInteger(maxBytes)||maxBytes<1)throw Error('Invalid attachment capacity');
@@ -40,9 +41,15 @@ export function createAttachmentCustody(d:{owner:string;store:AttachmentStore;re
  async function handle(request:ReturnType<typeof JSON.parse>,peer:IdentityPeer){
   const current=()=>d.current()&&peer.expiresAt>d.now()&&peer.account!==d.owner;
   const delta:Partial<Record<ContributionEvent,number>>={};let credit:TrialObservation|undefined;
+  let notice:{sender:string;device:string;receipt:AttachmentReceipt}|undefined;
   const transaction=async<T>(work:(tx:AttachmentTransaction)=>Promise<T>)=>{const result=await d.store.transaction(async tx=>{
    if(!current())throw Error('Attachment session ended');const value=await work(tx);if(!current())throw Error('Attachment session ended');return value;
-  });meter.commit(delta);if(credit)try{d.trial?.(credit);}catch{}return result;};
+  });meter.commit(delta);if(credit)try{d.trial?.(credit);}catch{}
+   const committed=notice;
+   if(committed&&d.sendReceipt)void Promise.resolve().then(()=>{
+    if(d.current()&&committed.receipt.expires>d.now())return d.sendReceipt!(committed.sender,committed.device,JSON.stringify({version:1,operation:'custody-receipt',digest:committed.receipt.digest,receipt:committed.receipt}));
+   }).catch(()=>{/* The verified receipt stays queryable after disconnect or on older senders. */});
+   return result;};
   if(!current())return reply({status:'rejected'});
   const record=await d.records.read(peer.account);if(!record||record.account!==peer.account||!verifyRecord(record,d.now())||!record.devices.some(v=>v.id===peer.device)||!current())return reply({status:'rejected'});
   if(request.operation==='offer'){
@@ -138,6 +145,7 @@ export function createAttachmentCustody(d:{owner:string;store:AttachmentStore;re
      delta.attachmentReceipts=1;
      row.receipt={version,id,digest,recipient,device,expires,signature,...(route?{route:{sources:[...route.sources],partial:route.partial},routeSignature}:{})};
      await tx.save(row);
+     notice={sender:m.sender,device:m.senderDevice,receipt:row.receipt};
     }
     const blocks=Math.ceil(m.bytes/attachmentBlockBytes(m));
     // Keep the first receipt's attribution on replay, including after ciphertext cleanup.

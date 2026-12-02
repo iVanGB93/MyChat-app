@@ -26,3 +26,16 @@ test('failed avatar storage reads are retried instead of cached as missing',asyn
  let reads=0;const cache=mod.createAvatarSnapshotCache({current:()=>true,read:async()=>{if(++reads===1)throw Error('disk');return 'image';}});
  await assert.rejects(cache.read('a','one'),/disk/);assert.equal(await cache.read('a','one'),'image');
 });
+
+test('a large avatar request keeps every in-flight read valid while bounding the completed cache',async()=>{
+ const releases=new Map();let reads=0;
+ const cache=mod.createAvatarSnapshotCache({current:()=>true,read:(_,peer)=>{reads++;return new Promise(resolve=>releases.set(peer,resolve));}},2);
+ const batch=['one','two','three','four'].map(peer=>cache.read('owner',peer));
+ assert.equal(cache.read('owner','one'),batch[0]);
+ await Promise.resolve();
+ for(const [peer,release] of releases)release(peer);
+ assert.deepEqual(await Promise.all(batch),['one','two','three','four']);
+ assert.equal(reads,4);
+ assert.equal(cache.peek('owner','one'),undefined);
+ assert.equal(cache.peek('owner','four'),'four');
+});

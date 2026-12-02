@@ -65,6 +65,10 @@ custodian storage, recipient receipt and user read are distinct events.
 - Coordination: neuronRuntime wires connections, app admission, receipts, calls,
   push and media. rootBackgroundEntry dispatches Android wakes into the
   appropriate runtime. Keep composition as wiring rather than a third domain.
+- Chat connection indicators, typing and call readiness use the live connection
+  view. Network settings and diagnostic reports request full transport snapshots,
+  directory observations and scorecards. Chat list summaries and open message
+  pages read from local storage independently.
 - Android packages span both areas. axonic-nearby contains sockets, crypto and
   stream code alongside notification and job adapters. axonic-app-update
   contains Play, audio and gallery adapters and chat storage recovery. The

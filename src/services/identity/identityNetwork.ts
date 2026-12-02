@@ -195,7 +195,7 @@ export function createIdentityNetwork(d: {
     groupCustodians:()=>rankedSessions().filter(s=>s.snapshot().state==='connected'&&s.supportsGroupCustody()).map(s=>s.snapshot().account!).filter(Boolean),
     sharedAttachmentPeers:()=>[...sessions].filter(s=>s.snapshot().state==='connected'&&s.supportsSharedAttachments()).map(s=>s.snapshot().account!).filter(Boolean),
     attachmentPeers(){return rankedConnections('media').filter(c=>[...sessions].some(s=>s.snapshot().account===c.account&&s.supportsAttachments())).map(c=>c.account);},
-    attachmentRequest(target:string,raw:string){return [...sessions].find(s=>s.snapshot().account===target&&s.snapshot().state==='connected')?.attachmentRequest(raw)??Promise.resolve(null);},
+    attachmentRequest(target:string,raw:string,device?:string){return [...sessions].find(s=>s.snapshot().account===target&&s.supportsAttachments(device))?.attachmentRequest(raw,device)??Promise.resolve(null);},
     attachmentBlockStreamPeers(){return [...sessions].filter(s=>s.supportsAttachmentBlockStreams()).map(s=>s.snapshot().account!);},
     attachmentBulkPeers(){return [...sessions].filter(s=>s.supportsAttachmentBulk()).map(s=>s.snapshot().account!);},
     attachmentUploadBatchPeers(){return [...sessions].filter(s=>s.supportsAttachmentUploadBatch()).map(s=>s.snapshot().account!);},
@@ -228,6 +228,10 @@ export function createIdentityNetwork(d: {
     nextDeadline:()=>Math.min(pool?.nextDeadline()??Infinity,...[...sessions].map(s=>s.nextDeadline())),
     tick() { reconcile(); for (const session of sessions) session.tick(); if (account) pool?.tick(); },
     setParticipation(value: boolean) { enabled = value; reconcile(); },
+    connectionView() {
+      return (pool?.snapshot().connections ?? []).flatMap(({account,route,state,expiresAt}) =>
+        state === 'connected' && expiresAt !== null ? [{account,route,state,expiresAt}] : []);
+    },
     snapshot() {
       const age=clockSkewAt===null?Infinity:d.now()-clockSkewAt;
       const status = d.identity.status();

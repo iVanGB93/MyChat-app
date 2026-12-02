@@ -21,6 +21,19 @@ test('decoded tampering remains untrusted and fails independent chunk verificati
  assert.equal(a.verifyAttachmentChunk(f.manifest,chunks[0]),false);assert.throws(()=>a.decryptAttachmentChunk(f.manifest,chunks[0],f.key));
 });
 
+test('platform decoder receives only canonical framing and preserves the exact proof',async()=>{
+ const f=fixture(19),packed=b.packAttachmentBatch(f.manifest,0,f.chunks);let calls=0;
+ const decode=async(encoded,ciphertextBytes)=>{
+  calls++;const bytes=Buffer.from(encoded,'base64');
+  assert.equal(ciphertextBytes,35);
+  return [bytes.subarray(0,ciphertextBytes).toString('hex'),bytes.subarray(ciphertextBytes).toString('hex')];
+ };
+ assert.deepEqual(await b.decodeAttachmentBlock(f.manifest,0,packed,decode),f.chunks[0]);
+ await assert.rejects(b.decodeAttachmentBlock(f.manifest,0,'!'+packed.slice(1),decode),/encoding/);
+ assert.equal(calls,1);
+ await assert.rejects(b.decodeAttachmentBlock(f.manifest,0,packed,async()=>['00','00']),/decoded/);
+});
+
 test('canonical base64 padding and unused bits are checked without a full re-encode',()=>{
  const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
  for(const size of [1,2,3,4,5,6,19]){

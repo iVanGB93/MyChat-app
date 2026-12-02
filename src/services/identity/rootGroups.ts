@@ -6,6 +6,7 @@ import type {RootChatState,RootChatMessage} from './rootChatTypes.ts';
 import {hasConfirmedDelivery} from './rootMessageStatus.ts';
 import type {RootGroup,RootGroupContext,RootGroupMembership,RootGroupBackup} from './rootGroupTypes.ts';
 export const ROOT_GROUP_MAX_MEMBERS=10;
+const ROOT_GROUP_STORAGE_LIMIT=256;
 // Pending delivery and retained replay/conflict evidence are different budgets.
 // Preserve existing records; never evict pending work or old receipt evidence.
 export const ROOT_GROUP_MAX_PENDING_PACKETS=4096;
@@ -17,7 +18,7 @@ const bytes=(v:string)=>new TextEncoder().encode(v).length;
 export const rootGroupDeliveryId=(logical:string,recipient:string,kind='message')=>bytesToHex(sha256(utf8ToBytes(JSON.stringify(['axonic-group-delivery-v1',kind,logical,recipient]))));
 export function validGroupContext(v:unknown):v is RootGroupContext{const g=v as RootGroupContext;return !!g&&Object.keys(g).sort().join(',')==='id,messageId,revision'&&hex(g.id)&&hex(g.messageId)&&Number.isSafeInteger(g.revision)&&g.revision>=1&&g.revision<=1000000;}
 export function validGroupMembership(v:unknown):v is RootGroupMembership{const g=v as RootGroupMembership;return !!g&&hex(g.id)&&validAccountId(g.admin)&&typeof g.name==='string'&&!!g.name.trim()&&bytes(g.name)<=80&&Number.isSafeInteger(g.revision)&&g.revision>=1&&g.revision<=1000000&&Array.isArray(g.members)&&g.members.length>=1&&g.members.length<=ROOT_GROUP_MAX_MEMBERS&&g.members.every(validAccountId)&&new Set(g.members).size===g.members.length&&g.members.includes(g.admin)&&(g.photo===undefined||g.photo===null||hex(g.photo));}
-export function validGroupStorage(s:RootChatState,owner:string){return (s.groups===undefined||Array.isArray(s.groups)&&s.groups.length<=64&&s.groups.every(g=>validGroupMembership(g)&&typeof g.accepted==='boolean'&&typeof g.blocked==='boolean'&&(g.muted===undefined||typeof g.muted==='boolean'))&&new Set(s.groups.map(g=>g.id)).size===s.groups.length)&&(s.groupPackets===undefined||Array.isArray(s.groupPackets)&&s.groupPackets.every(p=>!!p&&hex(p.id)&&validAccountId(p.peer)&&p.peer!==owner&&typeof p.raw==='string'&&bytes(p.raw)<=ROOT_GROUP_MAX_PACKET_BYTES&&['pending','delivered'].includes(p.status)));}
+export function validGroupStorage(s:RootChatState,owner:string){return (s.groups===undefined||Array.isArray(s.groups)&&s.groups.length<=ROOT_GROUP_STORAGE_LIMIT&&s.groups.every(g=>validGroupMembership(g)&&typeof g.accepted==='boolean'&&typeof g.blocked==='boolean'&&(g.muted===undefined||typeof g.muted==='boolean'))&&new Set(s.groups.map(g=>g.id)).size===s.groups.length)&&(s.groupPackets===undefined||Array.isArray(s.groupPackets)&&s.groupPackets.every(p=>!!p&&hex(p.id)&&validAccountId(p.peer)&&p.peer!==owner&&typeof p.raw==='string'&&bytes(p.raw)<=ROOT_GROUP_MAX_PACKET_BYTES&&['pending','delivered'].includes(p.status)));}
 const membership=(g:RootGroup):RootGroupMembership=>({id:g.id,admin:g.admin,name:g.name,revision:g.revision,members:[...g.members],...(g.photo!==undefined?{photo:g.photo}:{})});
 const same=(a:RootGroupMembership,b:RootGroupMembership)=>JSON.stringify(membership(a as RootGroup))===JSON.stringify(membership(b as RootGroup));
 const backupBody=(g:RootGroupMembership)=>utf8ToBytes(JSON.stringify(['axonic-group-backup-v1',g.id,g.admin,g.name,g.revision,g.members,g.photo??null]));
@@ -77,7 +78,7 @@ export function changeRootGroup(s:RootChatState,owner:string,id:string,packetId:
  const next:RootGroup={id,admin:owner,name:name.trim(),revision:(old?.revision??0)+1,members:[...new Set([owner,...members])].sort(),accepted:true,blocked:old?.blocked??false,...(photo!==undefined?{photo}:old?.photo!==undefined?{photo:old.photo}:{})};
  if(old&&old.name===next.name&&JSON.stringify(old.members)===JSON.stringify(next.members)&&old.photo===next.photo)return old;
  if(!validGroupMembership(next)||!old&&next.members.length<2)throw Error('Choose a name and 2–10 unique group members');
- if(!old&&(s.groups?.length??0)>=64)throw Error('Group storage is full');
+ if(!old&&(s.groups?.length??0)>=ROOT_GROUP_STORAGE_LIMIT)throw Error('Group storage is full');
  if(photo&& !s.messages.some(m=>m.direction==='outgoing'&&m.group?.id===id&&m.group.messageId===photo&&m.attachment?.mime.startsWith('image/')&&!m.deleted&&!s.groupActions?.some(a=>a.group.id===id&&a.target.id===photo&&a.target.author===owner&&a.kind==='delete')))throw Error('Share the group image before selecting it');
  queue(s,owner,packetId,[...new Set([...(old?.members??[]),...next.members])],'axonic-group-members-v1',membership(next));
  if(old)Object.assign(old,next);else(s.groups??=[]).push(next);return next;
@@ -88,14 +89,14 @@ export function receiveRootGroupControl(s:RootChatState,owner:string,from:string
   const g=body as RootGroupMembership;
   if(!validGroupMembership(g)||!['admin,id,members,name,revision','admin,id,members,name,photo,revision'].includes(Object.keys(g).sort().join(','))||g.admin!==owner||!g.members.includes(from)||s.contacts.some(c=>c.account===from&&c.blocked))return false;
   if(s.groups?.some(v=>v.id===g.id))return true;
-  if((s.groups?.length??0)>=64)return false;
+  if((s.groups?.length??0)>=ROOT_GROUP_STORAGE_LIMIT)return false;
   (s.groups??=[]).push({...g,accepted:false,blocked:false,recoveryPending:true});return true;
  }
  if(tag==='axonic-group-backup-v1'){
   if(!validRootGroupBackup(body))return false;const g=body.group,old=s.groups?.find(v=>v.id===g.id);
   if(!g.members.includes(from)||!g.members.includes(owner)||s.contacts.some(c=>(c.account===from||c.account===g.admin)&&c.blocked))return false;
   if(old){if(old.admin!==g.admin)return false;if(old.recoveryPending){Object.assign(old,g,{backup:body,accepted:g.admin===owner});delete old.recoveryPending;return true;}if(g.revision<old.revision)return true;if(g.revision===old.revision&&!same(old,g))return false;Object.assign(old,g,{backup:body});return true;}
-  if((s.groups?.length??0)>=64)return false;
+  if((s.groups?.length??0)>=ROOT_GROUP_STORAGE_LIMIT)return false;
   (s.groups??=[]).push({...g,accepted:g.admin===owner,blocked:false,backup:body});return true;
  }
  if(tag==='axonic-group-recover-v1'){
@@ -110,7 +111,7 @@ export function receiveRootGroupControl(s:RootChatState,owner:string,from:string
   const g=body as RootGroupMembership;if(!validGroupMembership(g)||!['admin,id,members,name,revision','admin,id,members,name,photo,revision'].includes(Object.keys(g).sort().join(','))||g.admin!==from||s.contacts.some(c=>c.account===from&&c.blocked))return false;
   const old=s.groups?.find(v=>v.id===g.id);
   if(old){if(old.admin!==from)return false;if(g.revision<old.revision)return true;if(g.revision===old.revision)return same(old,g);delete old.backup;Object.assign(old,g);return true;}
-  if(!g.members.includes(owner)||(s.groups?.length??0)>=64)return false;
+  if(!g.members.includes(owner)||(s.groups?.length??0)>=ROOT_GROUP_STORAGE_LIMIT)return false;
   (s.groups??=[]).push({...g,accepted:false,blocked:false});return true;
  }
  if(tag==='axonic-group-leave-v1'){

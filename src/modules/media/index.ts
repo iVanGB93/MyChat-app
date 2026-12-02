@@ -4,8 +4,10 @@ export type {Selection as AttachmentSelection} from '../../services/identity/roo
 export {retryRootAttachmentCaption,queueRootAttachmentBatch,queueRootAttachmentSource,queueRootGroupAttachmentSource,rootGroupAttachmentAudience,rootAttachmentProgress,retryRootAttachmentSelection,removeRootAttachmentSelection} from '../../services/identity/rootAttachmentSelections';
 export {createRootVoiceRecorder,rootVoiceRecordingActive,subscribeRootVoiceRecording} from '../../services/identity/rootVoiceRecorder';
 export {subscribeAttachmentChanges,subscribeAttachmentContentChanges} from '../../services/identity/attachmentChanges';
+export {subscribeAttachmentSelections,groupAttachmentSelections} from '../../services/identity/rootAttachmentSelections';
+export {subscribeAttachmentJobProgress,subscribeAttachmentReceiveProgress} from '../../services/identity/mobileAttachmentJobs';
 
 export {backgroundUploadScheduled} from '../../services/identity/backgroundUploadStatus';
 
 export {resendExpiredRootAttachment} from '../../services/identity/rootExpiredAttachment';
-export {attachmentTransferPresentation} from './transferPresentation';
+export {attachmentTransferExpiry,attachmentTransferPresentation} from './transferPresentation';

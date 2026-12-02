@@ -1,5 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('fs'),ts=require('typescript');
 function fixture(mode,appState='active',route){
+ class MobileAttachmentJobCapacityError extends Error {}
+ let atCapacity=mode==='capacity';
  const timers=[],events=[];let committedListener,historyReads=0,release,lookupCount=0,prepares=0,listener,writeListener,locked=false,revision=0,workerDeps,receiptCommitted;
  const gate=new Promise(r=>release=r),owner='axonic:1:'+'a'.repeat(64),peer='axonic:1:'+'b'.repeat(64);
  const selection={id:'c'.repeat(64),peer,name:'test',mime:'image/jpeg',failed:false};
@@ -10,7 +12,7 @@ function fixture(mode,appState='active',route){
  const snapshot={contacts:[{account:peer,accepted:true}],messages:[{peer,status:'pending',direction:'incoming',attachment:incoming}]};
  if(mode==='admission-failure')snapshot.messages.unshift({...snapshot.messages[0],attachment:{...incoming,invalid:true}});
  if(mode==='group')snapshot.groups=[{id:selection.group.id,accepted:true,members:[owner,peer,rows[1].peer]}];
- const worker={canSchedule:()=>true,scheduleAt:job=>job.next,enqueue:async(descriptor,direction)=>{if(descriptor.invalid){events.push('admission-failed');throw Error('Attachment identity mismatch');}if(mode==='save-failure'&&direction==='outgoing')throw Error('Storage unavailable');events.push(direction);},receive:async()=>workerDeps.allowed(peer)?'ready':'rejected',tick:async()=>{events.push('tick');return false;},invalidate(){},stop(){},cancel(){},retry(){}};
+ const worker={canSchedule:()=>true,scheduleAt:job=>job.next,enqueue:async(descriptor,direction)=>{if(descriptor.invalid){events.push('admission-failed');throw Error('Attachment identity mismatch');}if(direction==='outgoing'&&atCapacity){events.push('capacity');throw new MobileAttachmentJobCapacityError();}if(mode==='save-failure'&&direction==='outgoing')throw Error('Storage unavailable');events.push(direction);},receive:async()=>workerDeps.allowed(peer)?'ready':'rejected',tick:async()=>{events.push('tick');return false;},invalidate(){},stop(){},cancel(){},retry(){}};
  const deps={
  './rootChatLedger':{assertAttachmentFits(){if(mode==='caption')throw Error('Attachment description is too large; shorten the caption');}},
  '../../../modules/axonic-nearby':{default:route?{identityRandomBytes(){},attachmentFileSha256(){},attachmentStageStream(){}}:undefined},
@@ -25,12 +27,13 @@ function fixture(mode,appState='active',route){
  './localAccount':{localAccount:{status:()=>({account:owner,state:locked?'locked':'unlocked'}),subscribe:f=>{listener=f;return()=>{};}}},
  './localRootChat':{subscribeRootChatCommitted:f=>{committedListener=f;return()=>{committedListener=null;};},localRootChat:()=>({snapshot:async()=>snapshot,attachmentRevisionSnapshot:async readRevision=>{historyReads++;return {state:snapshot,revision:readRevision()};},enqueueAttachment:async()=>events.push('publish'),enqueueAttachments:async items=>{assert.equal(items.length,2);assert.equal(prepares,2);events.push('publish-batch');}})},
  './attachmentPolicy':{...require('./helpers/attachment.cjs').load('attachmentPolicy'),indexAttachmentPolicy:()=>()=>true},
+ './attachmentProtocol':{attachmentDigest:()=> 'digest'},
  './attachmentTiming':{createAttachmentTiming:()=>({measure:(_s,f)=>f(),snapshot:()=>({})})},
  './rootMediaExport':{startRootMediaExport:()=>({stop(){},wake(){}})},
  './identityRecordStore':{createMobileIdentityRecordStore:()=>({read:async p=>mode==='lookup'||mode==='lookup-two'&&p===peer?null:{}})},
  './rootGroups':{validGroupContext:()=>true,rootGroupAllowed:()=>true},
  './identityProtocol':{validAccountId:()=>true,verifyRecord:()=>true},
- './mobileAttachmentJobs':{publishAttachmentReceiveProgress(){},createMobileAttachmentJobs:(_now,_measure,onReceipt)=>{receiptCommitted=onReceipt;return {};}},
+ './mobileAttachmentJobs':{MobileAttachmentJobCapacityError,publishAttachmentReceiveProgress(){},createMobileAttachmentJobs:(_now,_measure,onReceipt)=>{receiptCommitted=onReceipt;return {get:async()=>null};}},
  './attachmentTransfer':{createAttachmentTransfer:d=>{workerDeps=d;return worker;}},
  './rootAttachmentFiles':{rootAttachmentFile:()=>({exists:false}),prepareRootAttachment:async()=>{prepares++;await gate;return incoming;},removeRootAttachmentSource:()=>events.push('remove')},
  '@react-native-async-storage/async-storage':{default:{getItem:async()=>JSON.stringify(rows),setItem:async(_k,s)=>rows=JSON.parse(s)}},
@@ -39,8 +42,23 @@ function fixture(mode,appState='active',route){
  const out={};new Function('require','exports','setTimeout','clearTimeout','__DEV__',ts.transpileModule(fs.readFileSync('src/services/identity/rootAttachmentRuntime.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(n=>deps[n]??{},out,f=>{timers.push(f);return f;},()=>{},false);
  const runtime=out.startRootAttachmentRuntime({...(route?{streams:{available:()=>route.rtcReady},wss:{peer:()=>({device:route.device??'device'})}}:{}),peers:()=>[],request:async()=>null,lookup:async()=>{lookupCount++;await gate;}});
  const pump=async()=>{assert(timers.length);timers.shift()();for(let n=0;n<12;n++)await new Promise(setImmediate);};
- return {runtime,events,pump,release,deps,receipt:()=>receiptCommitted(),complete:(job,current=()=>true)=>workerDeps.completed(job,current),pull:()=>workerDeps.connections.directStream({descriptor:{manifest:{sender:peer,senderDevice:'device'}}},async()=>true),historyReads:()=>historyReads,commitBlocked(){snapshot.contacts[0].blocked=true;revision++;writeListener(owner);committedListener(owner,revision,snapshot);},change(){revision++;writeListener(owner);},block(){snapshot.contacts[0].blocked=true;revision++;},lock(){locked=true;listener();},lookupCount:()=>lookupCount,prepares:()=>prepares,rows:()=>rows};
+ return {runtime,events,pump,release,deps,freeSlot:()=>{atCapacity=false;runtime.wake();},receipt:()=>receiptCommitted(),complete:(job,current=()=>true)=>workerDeps.completed(job,current),pull:()=>workerDeps.connections.directStream({descriptor:{manifest:{sender:peer,senderDevice:'device'}}},async()=>true),historyReads:()=>historyReads,commitBlocked(){snapshot.contacts[0].blocked=true;revision++;writeListener(owner);committedListener(owner,revision,snapshot);},change(){revision++;writeListener(owner);},block(){snapshot.contacts[0].blocked=true;revision++;},lock(){locked=true;listener();},lookupCount:()=>lookupCount,prepares:()=>prepares,rows:()=>rows};
 }
+test('wake recovery checks its committed attachment even before the transfer worker sees it',async t=>{
+ const f=fixture('lookup','background');t.after(()=>{f.runtime.stop();f.release();});
+ const sender='axonic:1:'+'b'.repeat(64),id='7'.repeat(64);
+ let message={peer:sender,id,direction:'incoming',status:'pending',attachment:{manifest:{}}};
+ // No job has been admitted yet. The wake still knows it must wait for media.
+ f.deps['./localRootChat'].localRootChat=()=>({messageSnapshot:async(peer,requested)=>{
+  assert.equal(peer,sender);assert.equal(requested,id);
+  return {contacts:[{account:sender,accepted:true}],messages:[message]};
+ }});
+ assert.equal(await f.runtime.recoveryState(sender,id),'job-missing');
+ assert.equal(f.historyReads(),0);
+ message={...message,status:'delivered'};
+ assert.equal(await f.runtime.recoveryState(sender,id),'complete');
+});
+
 test('outgoing receipt completion does not require the deleted source; incoming and invalid receipts remain held',async t=>{
  const f=fixture('lookup');t.after(()=>{f.runtime.stop();f.release();});let verified=0,accept=true;
  f.deps['./localRootChat'].localRootChat=()=>({attachmentComplete:async()=>{verified++;return accept;}});
@@ -160,4 +178,16 @@ test('a failed descriptor admission cannot starve later descriptors or the trans
  const f=fixture('admission-failure');t.after(()=>{f.runtime.stop();f.release();});
  await f.pump();
  assert.deepEqual(f.events.filter(x=>['admission-failed','incoming','tick'].includes(x)),['admission-failed','incoming','tick']);
+});
+
+test('full transfer store defers preparation and publishes once space opens',async t=>{
+ const f=fixture('capacity');
+ t.after(()=>{f.runtime.stop();f.release();});
+ f.release();await f.pump();
+ assert(f.events.includes('capacity'));
+ assert.equal(f.rows().length,1);assert.equal(f.rows()[0].failed,false);
+ assert(!f.events.includes('publish'));assert(!f.events.includes('remove'));
+ f.freeSlot();await f.pump();
+ assert.equal(f.events.filter(event=>event==='publish').length,1);
+ assert.equal(f.rows().length,0);
 });

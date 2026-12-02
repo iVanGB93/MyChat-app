@@ -262,6 +262,7 @@ export function createLanIdentityRuntime(d: Dependencies) {
     directoryPeers: network.directoryPeers,
     directoryRequest: network.directoryRequest,
     custodians: network.custodians,eventCustodians:network.eventCustodians,
+    connectionView: network.connectionView,
     snapshot: () => ({ ...network.snapshot(), rtc: rtc?.snapshot() ?? [], discovering: !!active && !starting, error }),
     stop() { if (disposed) return; disposed = true; discoveryListener?.remove();unsubscribe(); rtc?.stop(); network.stop(); stopLan(); failedLan.clear();streamRequests.clear(); },
   };

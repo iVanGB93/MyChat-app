@@ -8,6 +8,26 @@ import org.bouncycastle.crypto.params.KeyParameter
 /** v5 block primitive only. JS owns manifest/AAD validation, signatures and commit.
  * Hash the exact input being encrypted; never trust a separate file hash here. */
 internal object AttachmentBlockEncryption {
+  private val hexDigits = "0123456789abcdef".toByteArray(Charsets.US_ASCII)
+
+  fun decodeEnvelope(base64: String, ciphertextBytes: Int): List<String> {
+    require(ciphertextBytes in 17..12_000_016)
+    val bytesExpected = ciphertextBytes + 64
+    require(base64.length == 4 * ((bytesExpected + 2) / 3))
+    val bytes = android.util.Base64.decode(base64, android.util.Base64.NO_WRAP)
+    require(bytes.size == bytesExpected)
+    fun hex(start: Int, count: Int): String {
+      val output = ByteArray(count * 2)
+      for (index in 0 until count) {
+        val value = bytes[start + index].toInt() and 255
+        output[index * 2] = hexDigits[value ushr 4]
+        output[index * 2 + 1] = hexDigits[value and 15]
+      }
+      return String(output, Charsets.US_ASCII)
+    }
+    return listOf(hex(0, ciphertextBytes), hex(ciphertextBytes, 64))
+  }
+
   fun decrypt(ciphertext:String,keyHex:String,canonical:String):ByteArray {
     require(ciphertext.length in 34..24_000_032 && ciphertext.length%2==0)
     require(keyHex.matches(Regex("[0-9a-f]{64}")))

@@ -23,7 +23,7 @@ function setup(t,{shortRead=false,failWrite=false,failCopy=false,nativeStagedHas
  const identity=f.ids[0],localAccount={status:()=>({state:'unlocked',account:identity.record.account}),publicRecord:()=>identity.record,callDevice:()=>identity.device.id,
   signAttachment:fields=>a.signAttachmentManifest(fields,identity.signingSeed,identity.record,now)};
  const dependency=name=>name==='./sharedMediaFile'&&nativeSourceHashes?{...load('sharedMediaFile'),sharedMediaNative:{hashBlocks:(...args)=>nativeSourceHashes(...args,data)}}:load(name.slice(2));
- let randomCalls=0;const out={};new Function('require','exports','Date',ts.transpileModule(fs.readFileSync('src/services/identity/rootAttachmentFiles.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(name=>name==='expo-image-manipulator'&&thumbnail?{SaveFormat:{JPEG:'jpeg'},manipulateAsync:async()=>thumbnail}:name==='expo-file-system'?{File,Directory,Paths:{document:'own'}}:name.includes('axonic-nearby')?{default:{...(nativeEncrypt?{attachmentEncryptBlock:nativeEncrypt}:{}),...(nativeLeaf?{attachmentSha256:nativeLeaf}:{}),identityRandomBytes:async()=>Buffer.from(randomCalls++%2===0?f.key:f.signer).toString('hex'),...(nativeStagedHash?{attachmentStagedFileSha256:(...args)=>nativeStagedHash(...args,data)}:{}),...(nativeBatch?{attachmentPrepareStreamBlock:(...args)=>nativeBatch(...args,data)}:{}),...(nativeFileHash?{attachmentFileSha256:(...args)=>nativeFileHash(...args,data)}:{})}}:name==='./localAccount'?{localAccount}:name.startsWith('./')?dependency(name):require(name),out,{now:()=>now});
+ let randomCalls=0;const out={};new Function('require','exports','Date',ts.transpileModule(fs.readFileSync('src/services/identity/rootAttachmentFiles.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(name=>name==='expo-image-manipulator'&&thumbnail?{SaveFormat:{JPEG:'jpeg'},manipulateAsync:async(...args)=>typeof thumbnail==='function'?thumbnail(...args):thumbnail}:name==='expo-file-system'?{File,Directory,Paths:{document:'own'}}:name.includes('axonic-nearby')?{default:{...(nativeEncrypt?{attachmentEncryptBlock:nativeEncrypt}:{}),...(nativeLeaf?{attachmentSha256:nativeLeaf}:{}),identityRandomBytes:async()=>Buffer.from(randomCalls++%2===0?f.key:f.signer).toString('hex'),...(nativeStagedHash?{attachmentStagedFileSha256:(...args)=>nativeStagedHash(...args,data)}:{}),...(nativeBatch?{attachmentPrepareStreamBlock:(...args)=>nativeBatch(...args,data)}:{}),...(nativeFileHash?{attachmentFileSha256:(...args)=>nativeFileHash(...args,data)}:{})}}:name==='./localAccount'?{localAccount}:name.startsWith('./')?dependency(name):require(name),out,{now:()=>now});
  const input={id:f.manifest.id,name:'test.png',mime:'image/png',recipient:f.ids[1].record,current:()=>true};
  out.rootAttachmentSource(identity.record.account,input.id).write(f.plain);
  return {...f,out,input,data,calls,buffers,localAccount};
@@ -37,6 +37,21 @@ test('an optional preview that would exceed the message envelope is omitted from
  assert.equal(descriptor.manifest.preview,undefined);
  assert.equal(a.verifyAttachmentManifest(descriptor.manifest,f.ids[0].record,now),true);
  assert(![...f.data.keys()].some(path=>path.endsWith('/preview-wire')));
+});
+test('detailed tall photos retry smaller thumbnails while keeping the existing ciphertext budget',async t=>{
+ const attempts=[],encoded=Buffer.from('ffd8ffc000080800f0007800ffd9','hex').toString('base64');
+ const f=setup(t,{thumbnail:(_uri,[{resize}],options)=>{
+  attempts.push({width:resize.width,quality:options.compress});
+  return attempts.length<4?{width:resize.width,height:resize.width*3,uri:'tmp/too-large.jpg',base64:'A'.repeat(9000)}
+   :{width:120,height:240,uri:'tmp/fits.jpg',base64:encoded};
+ }});
+ const d=await f.out.prepareRootAttachment(f.input);
+ assert.equal(attempts[0].width,288);assert(attempts[0].quality>.55);
+ assert.equal(attempts[1].width,160);assert.equal(attempts.length,4);
+ assert.equal(d.manifest.preview.width,120);
+ assert.equal(d.manifest.preview.height,240);
+ const job={owner:f.ids[0].record.account,digest:a.attachmentDigest(d.manifest),descriptor:d};
+ assert.equal(Buffer.from(a.openAttachmentPreview(d.manifest,f.key,Buffer.from(await f.out.readRootAttachmentPreview(job),'base64'))).toString('base64'),encoded);
 });
 for(const mode of ['ok','bad-count','bad-checksum','bad-size','locked'])test(`native source hashes preserve validation: ${mode}`,async t=>{
  let calls=0;

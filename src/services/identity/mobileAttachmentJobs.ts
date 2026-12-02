@@ -5,6 +5,9 @@ import {attachmentChanged} from './attachmentChanges';
 import * as SQLite from 'expo-sqlite';
 import {validAccountId} from './identityProtocol';
 import {validAttachmentJob,type AttachmentJob} from './attachmentTransfer';
+export class MobileAttachmentJobCapacityError extends Error {
+ constructor(){super('Active attachment job capacity reached');}
+}
 let opening:Promise<SQLite.SQLiteDatabase>|undefined,writing:Promise<SQLite.SQLiteDatabase>|undefined,tail:Promise<unknown>=Promise.resolve();
 // Shared by journal instances: a durable change, rather than elapsed idle time,
 // invalidates maintenance observations. Process restart always scans afresh.
@@ -126,7 +129,7 @@ export function createMobileAttachmentJobs(now:()=>number=Date.now,
      if(!previous&&!finished){// Only the capacity threshold matters. Bound the indexed read and avoid
      // native scheduling turns while holding the private write transaction.
      const count=await measure('checkpointCount',async()=>tx.getFirstSync<{n:number}>(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM ${table} WHERE owner=? AND ${activeFormat} LIMIT ${limit})`,next.owner));
-      if((count?.n??limit)>=limit&&(!finished||!tx.getFirstSync<{revision:number}>('SELECT revision FROM finished_jobs WHERE owner=? AND digest=?',next.owner,next.digest)))return;}
+      if((count?.n??limit)>=limit)throw new MobileAttachmentJobCapacityError();}
      await measure('checkpointWrite',()=>tx.runAsync(`INSERT INTO ${table}(owner,digest,revision,raw) VALUES(?,?,?,?) ON CONFLICT(owner,digest) DO UPDATE SET revision=excluded.revision,raw=excluded.raw`,next.owner,next.digest,next.revision,JSON.stringify(next)));
      if(finished)await measure('checkpointWrite',()=>tx.runAsync('DELETE FROM jobs WHERE owner=? AND digest=?',next.owner,next.digest));
      if(!current())throw Error('Attachment account locked');

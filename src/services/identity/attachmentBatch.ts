@@ -38,9 +38,7 @@ export function packAttachmentBatch(m:AttachmentManifest,start:number,chunks:Att
  }
  return (encoding?.toBase64??fromByteArray)(bytes);
 }
-/** Only decodes bounded framing. Caller must verify each proof/AEAD before storing bytes. */
-export function unpackAttachmentBatch(m:AttachmentManifest,start:number,count:number,encoded:unknown,encoding?:AttachmentEncoding):AttachmentChunk[]{
- const {depth,length}=layout(m,start,count);
+function canonicalBase64(encoded:unknown,length:number):string{
  if(typeof encoded!=='string'||encoded.length!==4*Math.ceil(length/3)||!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded))throw Error('Invalid attachment batch encoding');
  // Exact padding and zero unused tail bits establish canonical base64 without
  // re-encoding a multi-megabyte block just to compare it with the input.
@@ -48,8 +46,22 @@ export function unpackAttachmentBatch(m:AttachmentManifest,start:number,count:nu
  if((padding===0&&encoded.endsWith('='))||(padding===1&&(!encoded.endsWith('=')||encoded.endsWith('==')))
   ||(padding===2&&!encoded.endsWith('=='))
   ||(padding>0&&(alphabet.indexOf(encoded[encoded.length-padding-1])& (padding===2?15:3))!==0))throw Error('Noncanonical attachment batch');
- const bytes=(encoding?.fromBase64??toByteArray)(encoded);if(bytes.length!==length)throw Error('Noncanonical attachment batch');
+ return encoded;
+}
+/** Only decodes bounded framing. Caller must verify each proof/AEAD before storing bytes. */
+export function unpackAttachmentBatch(m:AttachmentManifest,start:number,count:number,encoded:unknown,encoding?:AttachmentEncoding):AttachmentChunk[]{
+ const {depth,length}=layout(m,start,count);
+ const bytes=(encoding?.fromBase64??toByteArray)(canonicalBase64(encoded,length));if(bytes.length!==length)throw Error('Noncanonical attachment batch');
  let offset=0;const take=(n:number)=>{const hex=(encoding?.toHex??bytesToHex)(bytes.subarray(offset,offset+n));offset+=n;return hex;};
  return Array.from({length:count},(_,n)=>{const index=start+n,ciphertext=take(Math.min(attachmentBlockBytes(m),m.bytes-index*attachmentBlockBytes(m))+16);
   return {index,ciphertext,proof:Array.from({length:depth},()=>take(64))};});
+}
+
+export type AttachmentBlockDecoder=(base64:string,ciphertextBytes:number)=>Promise<readonly string[]>;
+/** Platform decoding uses the same framing and produces the same untrusted chunk. */
+export async function decodeAttachmentBlock(m:AttachmentManifest,index:number,encoded:unknown,decode:AttachmentBlockDecoder):Promise<AttachmentChunk>{
+ const {length,depth}=layout(m,index,1),ciphertextBytes=length-64*depth;
+ const [ciphertext,...proof]=await decode(canonicalBase64(encoded,length),ciphertextBytes);
+ if(typeof ciphertext!=='string'||ciphertext.length!==ciphertextBytes*2||proof.length!==depth||proof.some(hex=>typeof hex!=='string'||hex.length!==128))throw Error('Invalid decoded attachment block');
+ return {index,ciphertext,proof};
 }

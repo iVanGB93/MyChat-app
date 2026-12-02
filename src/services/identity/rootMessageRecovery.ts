@@ -149,8 +149,7 @@ export function recoverRootMessage(account:string,_sender:string,_id:string,expi
     attachmentState=receiptConfirmed||jobToken?await network.attachmentRecoveryState?.(_sender,_id):undefined;
     if(receiptConfirmed&&(!attachmentState||attachmentState==='complete')){reason='receipt_complete';break;}
     if(receiptConfirmed&&attachmentState==='descriptor-missing'&&!checkedAdmittedContent){
-     // The attachment index omits plain text. Check the exact committed inbox
-     // entry once, so receipt-confirmed text can release the Android wake job.
+     // Older runtimes may omit plain text from their attachment lookup.
      checkedAdmittedContent=true;
      if(await network.hasRecoveredContent(_sender,_id)){reason='receipt_complete';break;}
     }

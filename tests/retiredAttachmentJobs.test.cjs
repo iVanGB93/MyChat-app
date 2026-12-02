@@ -25,7 +25,7 @@ test('5000 archived transfers cannot block new work, completion or expiry retire
  const expiring=make(5002);assert.equal(await store.save(expiring,null,()=>true),true);clock=f.manifest.expires+1;await store.retire(owner,()=>true);
  store=out.createMobileAttachmentJobs(()=>clock);assert.deepEqual(await store.list(owner),[]);assert.equal((await store.get(owner,j.digest)).phase,'complete');assert.equal((await store.get(owner,expiring.digest)).phase,'expired');assert.equal(db.prepare('SELECT COUNT(*) n FROM finished_jobs').get().n,5002);assert.equal((await store.get(owner,make(1).digest)).phase,'complete');
  clock=f.manifest.created;const cap=load('attachmentSchedule').ATTACHMENT_ACTIVE_JOB_LIMIT,active=db.prepare('INSERT INTO jobs(owner,digest,revision,raw) VALUES(?,?,?,?)');for(let n=6000;n<6000+cap;n++){const item=make(n);active.run(owner,item.digest,0,JSON.stringify(item));}
- assert.equal((await store.list(owner)).length,cap);const waiting=make(9000);assert.equal(await store.save(waiting,null,()=>true),false);const finishing=make(6000);assert.equal(await store.save({...finishing,phase:'complete',revision:1},0,()=>true),true);assert.equal(await store.save(waiting,null,()=>true),true);assert.equal((await store.list(owner)).length,cap);
+ assert.equal((await store.list(owner)).length,cap);const waiting=make(9000);await assert.rejects(store.save(waiting,null,()=>true),out.MobileAttachmentJobCapacityError);assert.equal(await store.get(owner,waiting.digest),null);const finishing=make(6000);assert.equal(await store.save({...finishing,phase:'complete',revision:1},0,()=>true),true);assert.equal(await store.save(waiting,null,()=>true),true);assert.equal((await store.list(owner)).length,cap);
 
 });
 

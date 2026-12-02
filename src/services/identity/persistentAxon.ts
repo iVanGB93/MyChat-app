@@ -636,7 +636,7 @@ export function createPersistentAxon(d: {
       send({version:1,kind:'wss-stream',body:raw});return true;
     },
     attachmentStreamPeer:()=>d.onAttachment?.streams===true&&!!d.onSignal&&peerSignals&&peerRtcEndpoint!==false&&peerAttachmentStreams&&peer&&!stopped&&d.current()&&peer.expiresAt>d.now()?{...peer}:null,
-    supportsAttachments:()=>peerAttachments&&!!d.onAttachment&&!!peer&&!stopped&&d.current()&&peer.expiresAt>d.now(),
+    supportsAttachments:(device?:string)=>peerAttachments&&!!d.onAttachment&&!!peer&&(!device||peer.device===device)&&!stopped&&d.current()&&peer.expiresAt>d.now(),
     supportsAttachmentBulk:()=>peerBulk&&!!peer&&!stopped&&d.current()&&peer.expiresAt>d.now(),
     supportsAttachmentBlockStreams:()=>peerBlockStreams&&!!peer&&!stopped&&d.current()&&peer.expiresAt>d.now(),
     supportsAttachmentUploadBatch:()=>peerUploadBatch&&!smallBatches&&!!peer&&!stopped&&d.current()&&peer.expiresAt>d.now(),
@@ -665,8 +665,8 @@ export function createPersistentAxon(d: {
         }).then(value=>permitted()?value:null);
       }catch{return null;}finally{bulkWaiting--;}
     },
-    async attachmentRequest(raw:string):Promise<string|null>{
-      const permitted=()=>peerAttachments&&!!d.onAttachment&&!!peer&&peer.expiresAt>d.now()&&!stopped&&d.current();
+    async attachmentRequest(raw:string,targetDevice?:string):Promise<string|null>{
+      const permitted=()=>peerAttachments&&!!d.onAttachment&&!!peer&&(!targetDevice||peer.device===targetDevice)&&peer.expiresAt>d.now()&&!stopped&&d.current();
       if(!permitted()||raw.length>13000||attachmentWaiting>=4)return null;
       if(peerMediaLane){
         if(mediaWaiting>=4)return null;mediaWaiting++;

@@ -1,3 +1,4 @@
+import {ATTACHMENT_BATCH_LIMIT,ATTACHMENT_BATCH_LIMIT_MESSAGE} from '../../services/identity/attachmentSelectionLimits';
 import type {ConfirmAttachment} from './attachmentPreview';
 import type {RootChatReply} from '../messaging';
 import * as ImagePicker from 'expo-image-picker';
@@ -29,7 +30,7 @@ export async function pickRootMedia(peer:string,source:MediaSource,reply?:RootCh
  if(localAccount.status().account!==owner)throw Error('Account changed');
  const result=source!=='library'
   ?await (capture?capture(video?'video':'picture'):ImagePicker.launchCameraAsync(video?{mediaTypes:['videos'],videoMaxDuration:5}:{mediaTypes:['images'],quality:0.7}))
-  :await (pickRootSharedMedia()??ImagePicker.launchImageLibraryAsync({mediaTypes:['images','videos'],allowsMultipleSelection:true,selectionLimit:4,quality:1}));
+  :await (pickRootSharedMedia()??ImagePicker.launchImageLibraryAsync({mediaTypes:['images','videos'],allowsMultipleSelection:true,selectionLimit:ATTACHMENT_BATCH_LIMIT,quality:1}));
  if(result.canceled)return;
  if(localAccount.status().account!==owner)throw Error('Account changed');
  const drafts:import('./attachmentPreview').AttachmentPreviewDraft[]=result.assets.map(asset=>{
@@ -38,7 +39,7 @@ export async function pickRootMedia(peer:string,source:MediaSource,reply?:RootCh
   return {uri:asset.uri,name:asset.fileName||(asset.type==='video'?'Video':'Photo'),mime:asset.mimeType||'application/octet-stream',size:asset.fileSize};
  });
  if(!drafts.length)throw Error('The selected media is unavailable');
- if(drafts.length>4)throw Error('Choose up to four attachments at a time');
+ if(drafts.length>ATTACHMENT_BATCH_LIMIT)throw Error(t(ATTACHMENT_BATCH_LIMIT_MESSAGE,{0:ATTACHMENT_BATCH_LIMIT}));
  const selected=confirm?await confirm(drafts):drafts;if(!selected)return;
  if(localAccount.status().account!==owner)throw Error('Account changed');
  return withRootPickedMedia(selected.map(item=>({...item,assetId:result.assets.find(a=>a.uri===item.uri)?.assetId})),items=>queueRootAttachmentBatch({peer,owner,reply,audience:audience??undefined,items}));

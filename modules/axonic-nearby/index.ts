@@ -19,6 +19,7 @@ interface NearbyModule {
   clearMessageNoticeRestores?(account:string):Promise<void>;
   completeMessageNoticeRestore?():void;
   attachmentDecryptBlock?(ciphertext:string,key:string,aad:string):Promise<Uint8Array>;
+  attachmentDecodeBlock?(base64:string,ciphertextBytes:number):Promise<string[]>;
   attachmentEncryptBlock?(plain:Uint8Array,key:string,hash:string,aad:string):Promise<Uint8Array>;
   attachmentSha256?(value:string):string;
   attachmentFileSha256?(owner:string,digest:string,completed:boolean,bytes:number):Promise<string>;

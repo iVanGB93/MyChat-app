@@ -32,7 +32,7 @@ export {forwardRootMessage} from '../../services/identity/rootMessageForward';
 export {rootMessageStatus,messagePresentationStatus,hasConfirmedDelivery,deliveryStatusIcon,deliveryStatusLabel} from '../../services/identity/rootMessageStatus';
 export {mobileDeliveryDiagnostics,clearDeliveryCapture} from '../../services/mobileDeliveryDiagnostics';
 
-export {peerRecording,notifyPeerRecording,peerTyping,notifyPeerTyping,localAccountNetworkSnapshot} from '../../composition/neuronRuntime';
+export {peerRecording,notifyPeerRecording,peerTyping,notifyPeerTyping} from '../../composition/neuronRuntime';
 
 export {groupMessageInfo} from './groupMessageInfo';
 export {messageInfoDescription,messageInfoTimeline,messageInfoRoutes} from './messageInfoState';

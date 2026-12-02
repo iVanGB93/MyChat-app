@@ -1,6 +1,6 @@
 import { compareRecord, recordDigest, validAccountId, validRecordHistory, verifyRecord, type IdentityRecord } from './identityProtocol.ts';
 export const DIRECTORY_DOMAIN = 'axonic-identity-directory-v1';
-export const DIRECTORY_LIMIT = 256, DIRECTORY_BYTES = 3_200_000, DIRECTORY_LEASE = 60 * 60 * 1000;
+export const DIRECTORY_LIMIT = 512, DIRECTORY_BYTES = DIRECTORY_LIMIT * 12_500, DIRECTORY_LEASE = 60 * 60 * 1000;
 export interface DirectoryPacket { record: IdentityRecord; history: IdentityRecord[] }
 export interface DirectoryRow extends DirectoryPacket { availableUntil: number }
 /** Serialize transactions across instances; commit atomically or reject. Never evict revision anchors. */

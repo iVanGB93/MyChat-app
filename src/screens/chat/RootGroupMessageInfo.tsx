@@ -10,13 +10,13 @@ import type {NativeStackScreenProps} from '@react-navigation/native-stack';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import type {RootAccountRoutes} from '../../navigation/rootAccountRoutes';
 import {useTheme} from '../../contexts/ThemeContext';
-import {useGroupDetails} from '../../modules/ui/useChatSnapshot';
+import {useGroupSnapshot} from '../../modules/ui/useChatSnapshot';
 import {useMessageStateClock} from '../../modules/ui/useMessageStateClock';
 import {localAccount,shortIdentity} from '../../modules/identity';
 import {chatMediaPresentation} from '../../modules/storage';
 import {groupMessageInfo,deliveryStatusIcon,deliveryStatusLabel} from '../../modules/messaging';
 export default function RootGroupMessageInfo({route}:NativeStackScreenProps<RootAccountRoutes,'GroupMessageInfo'>){
- const {colors}=useTheme(),{state,error}=useGroupDetails(route.params.group,route.params.messageId),insets=useSafeAreaInsets(),owner=localAccount.status().account;
+ const {colors}=useTheme(),{state,error}=useGroupSnapshot(route.params.group,route.params.messageId),insets=useSafeAreaInsets(),owner=localAccount.status().account;
  const {group,messageId,author}=route.params;
  const tracked=useMemo(()=>state.messages.filter(m=>m.group?.id===group&&m.group.messageId===messageId&&(m.direction==='outgoing'?owner:m.peer)===author),[state.messages,group,messageId,author,owner,languageSnapshot()]);
  const now=useMessageStateClock(tracked),info=owner?groupMessageInfo(state,owner,group,{id:messageId,author},now):null;

@@ -2,7 +2,7 @@ import * as ImagePicker from 'expo-image-picker';
 import {chatMediaPresentation,withRootPickedMedia} from '../../modules/storage';
 import ChatHistoryLoading from '../../components/chat/ChatHistoryLoading';
 import {t,languageSnapshot} from '../../localization/language';
-import {useGroupCallAvailable} from '../../modules/ui/liveState';
+import {useForeground,useGroupCallAvailable} from '../../modules/ui/liveState';
 import {usePrivateCallHistory,groupChatTimeline} from '../../modules/ui/useChatSnapshot';
 import GroupCallPicker from '../calls/GroupCallPicker';
 import {calling,localAccountCalls,GROUP_CALLS_ENABLED} from '../../modules/calls';
@@ -68,7 +68,7 @@ import type {RootChatMessage,RootChatReply} from '../../modules/messaging';
 
 import React,{useEffect,useLayoutEffect,useState} from 'react';
 
-import {ActivityIndicator,AppState,Modal,FlatList,Pressable,Text,TouchableOpacity,View} from 'react-native';
+import {ActivityIndicator,Modal,FlatList,Pressable,Text,TouchableOpacity,View} from 'react-native';
 
 import type {NativeStackScreenProps} from '@react-navigation/native-stack';
 
@@ -120,7 +120,7 @@ import {pickRootGroupMedia} from '../../modules/ui/mediaPicker';
 type Screen<P extends keyof RootAccountRoutes>=NativeStackScreenProps<RootAccountRoutes,P>;
 
 
-const report=(e:unknown)=>Alert.alert('Axonic',e instanceof Error?e.message:t("Please try again"));
+const report=(e:unknown)=>Alert.alert('Axonic',t(e instanceof Error?e.message:"Please try again"));
 
 function useGroups(group?:string){const {state,error}=useGroupDetails(group);useEffect(()=>{if(error)report(error);},[error]);return state;}
 
@@ -230,16 +230,15 @@ export function RootGroupRoom({route,navigation}:Screen<'GroupRoom'>){const {col
  const [menuY,setMenuY]=useState<number>();
  const [forwardMessage,setForwardMessage]=useState<RootChatMessage>();
 
- const attachmentPreview=useAttachmentPreview(),activity=useChatActivity(route.params.id);
+ const attachmentPreview=useAttachmentPreview(),activity=useChatActivity(route.params.id,g?.members);
  function openCamera(video=false){
   setAttach(false);
   void work(async()=>{const queued=await pickRootGroupMedia(route.params.id,video?'camera-video':'camera',attachmentPreview.confirm,reply,attachmentPreview.capture);if(queued){clearReply();scrollToBottom();}});
  }
 
- const focused=useIsFocused(),[foreground,setForeground]=useState(AppState.currentState==='active'),unread=React.useMemo(()=>state.messages.filter(m=>m.group?.id===route.params.id&&m.direction==='incoming'&&!m.read).length,[state.messages,route.params.id,languageSnapshot()]);
+ const focused=useIsFocused(),foreground=useForeground(),unread=React.useMemo(()=>state.messages.filter(m=>m.group?.id===route.params.id&&m.direction==='incoming'&&!m.read).length,[state.messages,route.params.id,languageSnapshot()]);
  const messageTime=React.useMemo(()=>createMessageTimeFormatter(),[focused,foreground,languageSnapshot()]);
 
- useEffect(()=>{const listener=AppState.addEventListener('change',state=>setForeground(state==='active'));return()=>listener.remove();},[]);
 
  useEffect(()=>{if(focused&&foreground&&g?.accepted&&!g.blocked&&unread)void conversations().markGroupRead(route.params.id).catch(report);},[focused,foreground,g?.accepted,g?.blocked,unread,route.params.id]);
 

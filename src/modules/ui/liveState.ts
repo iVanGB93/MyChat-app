@@ -1,8 +1,7 @@
 import {trialReference} from '../../services/identity/trialCredits';
 import {mobileTrialCredits,subscribeTrialCredits} from '../../services/identity/mobileTrialCredits';
 import {useEffect,useState} from 'react';
-import type {GroupCallRoom} from '../../services/identity/groupCallRoom';
-import {watchGroupCallPresence,groupCallIsActive,subscribeGroupCallPresence} from '../../composition/neuronRuntime';
+import {watchGroupCallPresence,groupCallIsActive,subscribeGroupCallPresence,subscribeLocalAccountCalls,localAccountCalls,type GroupCallRoom} from '../calls';
 import {AppState} from 'react-native';
 import {useStore} from 'zustand';
 import {notificationPreferencesState} from '../../services/identity/rootNotificationPreferences';
@@ -10,7 +9,7 @@ import {callMediaState,clearCallMediaState} from '../../services/identity/callMe
 export {beginCallMediaState} from '../../services/identity/callMediaState';
 import {createObservedState} from '../../services/identity/sharedState';
 import {localAccount} from '../identity';
-import {localAccountScorecard,localAccountNetworkSnapshot,subscribeLocalNetworkChanges,localAccountDirectorySnapshot,subscribeLocalAccountCalls,localAccountCalls} from '../../composition/neuronRuntime';
+import {localAccountScorecard,localAccountNetworkSnapshot,subscribeLocalNetworkChanges,localAccountDirectorySnapshot,localAccountConnectionView} from '../network';
 
 export const trialCreditsState=createObservedState(()=>{const s=localAccount.status();return s.state==='unlocked'&&s.account?mobileTrialCredits(s.account).snapshot():null;},changed=>{const a=localAccount.subscribe(changed),b=subscribeTrialCredits(changed);return()=>{a();b();};});
 export function useTrialCredits(){return useStore(trialCreditsState,s=>s.value);}
@@ -22,15 +21,13 @@ export function prepareTrialTopUp(owner:string){
 
 export const accountState=createObservedState(()=>localAccount.status(),localAccount.subscribe);
 export const lifecycleState=createObservedState(()=>AppState.currentState,changed=>{const sub=AppState.addEventListener('change',changed);return()=>sub.remove();});
-function networkView(){
- const unlocked=localAccount.status().state==='unlocked',network=unlocked?localAccountNetworkSnapshot():null;
- return {network,scorecard:unlocked?localAccountScorecard():null,directory:unlocked?localAccountDirectorySnapshot():null,
-  liveConnections:(network?.pool?.connections??[]).filter(c=>c.state==='connected'&&c.expiresAt!==null&&c.expiresAt>Date.now())};
-}
-export const networkState=createObservedState(networkView,changed=>{
+const unlocked=()=>localAccount.status().state==='unlocked';
+export const connectionState=createObservedState(
+ ()=>unlocked()?localAccountConnectionView().filter(c=>c.expiresAt>Date.now()):[],
+ changed=>{
  let timer:ReturnType<typeof setTimeout>|undefined;
  const refresh=()=>{clearTimeout(timer);changed();
-  const deadlines=networkState.getState().value.liveConnections.map(c=>c.expiresAt!).filter(t=>t>Date.now());
+  const deadlines=connectionState.getState().value.map(c=>c.expiresAt).filter(t=>t>Date.now());
   if(deadlines.length&&AppState.currentState==='active')timer=setTimeout(refresh,Math.max(1,Math.min(...deadlines)-Date.now()));
  };
  const off=subscribeLocalNetworkChanges(refresh),account=localAccount.subscribe(refresh),app=AppState.addEventListener('change',refresh);
@@ -41,7 +38,20 @@ export const networkState=createObservedState(networkView,changed=>{
 export const callState=createObservedState(()=>localAccountCalls()?.snapshot()??null,changed=>subscribeLocalAccountCalls(()=>changed()));
 export const useAccountState=()=>useStore(accountState,s=>s.value);
 export const useForeground=()=>useStore(lifecycleState,s=>s.value==='active');
-export function useNetworkState<T>(select:(value:ReturnType<typeof networkState.getState>['value'])=>T){return useStore(networkState,s=>select(s.value));}
+export const useLiveConnections=()=>useStore(connectionState,s=>s.value);
+export const useHasLiveConnection=()=>useStore(connectionState,s=>s.value.length>0);
+function readNetworkDiagnostics(){
+ const active=unlocked(),network=active?localAccountNetworkSnapshot():null;
+ return {network,scorecard:active?localAccountScorecard(network):null,directory:active?localAccountDirectorySnapshot():null};
+}
+let networkDiagnostics:ReturnType<typeof createObservedState<ReturnType<typeof readNetworkDiagnostics>>>|undefined;
+export function useNetworkDiagnostics<T>(select:(value:ReturnType<typeof readNetworkDiagnostics>)=>T){
+ const source=networkDiagnostics??=createObservedState(readNetworkDiagnostics,changed=>{
+  const network=subscribeLocalNetworkChanges(changed),account=localAccount.subscribe(changed);
+  return()=>{network();account();};
+ });
+ return useStore(source,s=>select(s.value));
+}
 export const useCallState=()=>useStore(callState,s=>s.value);
 export const useCallMediaState=()=>useStore(callMediaState,s=>s.value);
 localAccount.subscribe(()=>{if(localAccount.status().state!=='unlocked')clearCallMediaState();});

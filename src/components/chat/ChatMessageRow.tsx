@@ -19,7 +19,7 @@ import RootMessageReactions from './RootMessageReactions';
 import RootMessageStatus from './RootMessageStatus';
 import RootReplyContent from './RootReplyContent';
 import StickerArt from './sticker-art';
-import {CHAT_STICKER_SIZE,messageBubbleStyles as styles,mediaMessageWidth,type ChatPhotoSize} from './message-bubble-styles';
+import {CHAT_STICKER_SIZE,messageBubbleStyles as styles,mediaMessageWidth,type ChatMediaSize} from './message-bubble-styles';
 
 type Props={
  message:RootChatMessage;olderAt?:number;at:number;owner:string|null;disabled:boolean;highlighted:boolean;
@@ -38,9 +38,9 @@ export default memo(function ChatMessageRow({message:m,olderAt,at,owner,disabled
  const audio=!!attachment?.mime.startsWith('audio/');
  const imported=attachment?.name===IMPORTED_STICKER_CONTENT;
  const photo=attachment&&!imported&&/^(image|video)\//.test(attachment.mime);
- const [measuredPhoto,setMeasuredPhoto]=useState<{id:string;size:ChatPhotoSize}>();
- const photoSize=measuredPhoto?.id===m.id?measuredPhoto.size:undefined;
- const mediaWidth=photo?mediaMessageWidth(attachment.preview??photoSize):undefined;
+ const [measuredMedia,setMeasuredMedia]=useState<{id:string;size:ChatMediaSize}>();
+ const mediaSize=measuredMedia?.id===m.id?measuredMedia.size:undefined;
+ const mediaWidth=photo?mediaMessageWidth(attachment.preview??mediaSize):undefined;
  const fileFooter=!!attachment&&!audio&&!photo&&!imported;
  const sizeOnRight=fileFooter&&!mine;
  const menu=(event:GestureResponderEvent)=>onMenu(m,event);
@@ -75,7 +75,10 @@ export default memo(function ChatMessageRow({message:m,olderAt,at,owner,disabled
       reply&&bubbleSide,
      ]}>
       {m.deleted?<DeletedMessage color={colors.textSecondary}/>:attachment?
-       <RootAttachmentBubble message={m} media={attachment} photoSize={photoSize} onPhotoSize={size=>setMeasuredPhoto({id:m.id,size})} onMedia={onMedia} voiceKey={audio?voiceMessageKey(m):undefined} nextVoice={nextVoice} onLongPress={menu} audioFooter={audio?meta(true):undefined} onError={onError}/>:sticker?
+       <RootAttachmentBubble message={m} media={attachment} mediaSize={mediaSize} onMediaSize={size=>{
+        if(!Number.isFinite(size.width)||!Number.isFinite(size.height)||size.width<=0||size.height<=0)return;
+        setMeasuredMedia(previous=>previous?.id===m.id&&previous.size.width===size.width&&previous.size.height===size.height?previous:{id:m.id,size});
+       }} onMedia={onMedia} voiceKey={audio?voiceMessageKey(m):undefined} nextVoice={nextVoice} onLongPress={menu} audioFooter={audio?meta(true):undefined} onError={onError}/>:sticker?
        <Pressable accessibilityLabel={sticker.label+' sticker'} onLongPress={menu} onPress={()=>onSticker(sticker)}><StickerArt sticker={sticker} size={CHAT_STICKER_SIZE}/></Pressable>:
        <MessageTextWithFooter text={m.text} style={[styles.messageText,{color:colors.text}]} linkColor={colors.primary} footer={meta(true)} footerKey={JSON.stringify([time,edited,mine])}/>}
       {(m.deleted||!!sticker||!!attachment&&!audio)&&meta()}

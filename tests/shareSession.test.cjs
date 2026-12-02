@@ -1,5 +1,10 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),ts=require('typescript');
-const shared={};new Function('exports',ts.transpileModule(fs.readFileSync('src/modules/ui/sharedContent.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(shared);
+const shared={};new Function('exports','require',ts.transpileModule(fs.readFileSync('src/modules/ui/sharedContent.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(shared,name=>{
+ if(name.endsWith('/language'))return {t:(source,values)=>source.replace('{0}',values[0])};
+ if(name.endsWith('/attachmentProtocol'))return {ATTACHMENT_MAX_BYTES:250*1024*1024};
+ if(name.endsWith('/attachmentSelectionLimits'))return require('./helpers/attachment.cjs').load('attachmentSelectionLimits');
+ throw Error(name);
+});
 const photo=()=>({files:[{path:'content://photos/new',fileName:'Photo.jpg',mimeType:'image/jpeg',size:123}]});
 function fixture(input=photo()){
  let slots=[],cursor=0,context,resolvePreview,reads=0,copyGate,metadataGate;const cleanups=[],sent=[],reviewed=[];

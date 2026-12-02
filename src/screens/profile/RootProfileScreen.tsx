@@ -27,10 +27,10 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useHeaderHeight} from '@react-navigation/elements';
 import {defaultRootNotificationPreferences,readRootNotificationPreferences,saveRootNotificationPreferences,type RootNotificationPreferences} from '../../modules/messaging/notifications';
 import notifee from '@notifee/react-native';
-import {useNetworkState,useNotificationPreferenceState} from '../../modules/ui/liveState';
+import {useHasLiveConnection,useNotificationPreferenceState} from '../../modules/ui/liveState';
 
 function ProfileConnectionBadge(){
- const {colors}=useTheme(),connected=useNetworkState(state=>state.liveConnections.length>0);
+ const {colors}=useTheme(),connected=useHasLiveConnection();
  return <View style={[styles.statusBadge,styles.identityStatus,{borderColor:connected?colors.online:colors.border}]}>
   <View style={[styles.statusDot,{backgroundColor:connected?colors.online:colors.textSecondary}]}/>
   <Text style={[styles.statusText,{color:connected?colors.online:colors.textSecondary}]}>{connected?t("CONNECTED"):t("FINDING NEURONS")}</Text>

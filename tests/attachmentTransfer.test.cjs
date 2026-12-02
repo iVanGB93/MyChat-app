@@ -97,6 +97,38 @@ test('recipient signed source report survives relay receipt polling without conf
  assert.equal((await f.job(1)).phase,'complete');
 });
 
+test('custodian forwards its committed signed media receipt and completes sender before next poll',async t=>{
+ let sender,forwarded,notice;
+ const f=context(t,1000,(account,device,raw)=>{
+  assert.equal(account,f.manifest.sender);assert.equal(device,f.manifest.senderDevice);
+  assert(f.rows[0].receipt,'relay commits before forwarding');
+  notice=raw;forwarded=sender.receive(raw,peer(2));return forwarded;
+ });
+ const peer=i=>({account:f.ids[i].record.account,device:f.ids[i].device.id,expiresAt:now+60000});
+ const base=f.deps(0);let statusPolls=0,recipientAllowed=true;
+ sender=createAttachmentTransfer({...base,allowed:account=>recipientAllowed&&account===f.manifest.recipient,
+  request:(account,raw)=>{if(JSON.parse(raw).operation==='status')statusPolls++;return base.request(account,raw);}});
+ const receiver=createAttachmentTransfer(f.deps(1));
+ await sender.enqueue(f.descriptor,'outgoing');
+ for(let i=0;i<4;i++)await sender.tick();
+ const held=await f.job(0);assert(held.next>now);assert.equal(held.receipt,null);
+ const receipt=a.signAttachmentReceipt(f.manifest,f.ids[1].signingSeed,f.ids[1].record,now);
+ const raw=JSON.stringify({version:1,operation:'custody-receipt',digest:held.digest,receipt});
+ assert.equal(JSON.parse(await sender.receive(raw,peer(1))).status,'rejected','recipient uses direct receipt operation');
+ assert.equal(JSON.parse(await sender.receive(JSON.stringify({...JSON.parse(raw),receipt:{...receipt,signature:'00'.repeat(64)}}),peer(2))).status,'rejected');
+ recipientAllowed=false;
+ assert.equal(JSON.parse(await sender.receive(raw,peer(2))).status,'rejected');
+ recipientAllowed=true;
+ assert.equal((await f.job(0)).receipt,null);
+ await receiver.enqueue(f.descriptor,'incoming');
+ for(let i=0;i<4;i++)await receiver.tick();
+ assert(forwarded);assert.equal(JSON.parse(await forwarded).status,'completed');
+ const before=statusPolls;await sender.tick();
+ assert.equal(statusPolls,before);assert.equal((await f.job(0)).phase,'complete');
+ assert.equal((await f.job(0)).delivery.method,'custody');
+ assert.equal(JSON.parse(await sender.receive(notice,peer(2))).status,'completed','duplicate notice is harmless');
+});
+
 test('DTLS sender does not need encrypted relay block capabilities',async t=>{
  let attempts=0,bulk=0;
  const f=directContext(t,(f)=>({blockStreamPeers:()=>[],bulkPeers:()=>[],sharedPeers:()=>[],
@@ -471,12 +503,12 @@ test('checkpoint capacity checks avoid async query turns and preserve terminal r
  assert.equal(await store.save({...job,phase:'queued',revision:2},1,()=>true),false);
  assert.equal((await store.get(job.owner,job.digest)).revision,1);
 });
-function context(t,size=24_000_001){const f=fixture(size),store=jobs(t),rows=[],chunks=new Map(),complete=[],written=[],descriptor={manifest:f.manifest,key:Buffer.from(f.key).toString('hex'),checksum:crypto.createHash('sha256').update(f.plain).digest('hex'),name:'photo.png',mime:'image/png'};let clock=now,active=true;
+function context(t,size=24_000_001,sendReceipt){const f=fixture(size),store=jobs(t),rows=[],chunks=new Map(),complete=[],written=[],descriptor={manifest:f.manifest,key:Buffer.from(f.key).toString('hex'),checksum:crypto.createHash('sha256').update(f.plain).digest('hex'),name:'photo.png',mime:'image/png'};let clock=now,active=true;
  // The real AttachmentStore contract serializes transactions. Model that here
  // too, including concurrent legacy puts, instead of racing cloned snapshots.
  let transactionTail=Promise.resolve();
  const custodyStore={transaction:work=>{const task=transactionTail.then(async()=>{const saved=structuredClone(rows),savedChunks=new Map([...chunks].map(([k,v])=>[k,structuredClone(v)]));const result=await work({rows:async()=>saved,save:async row=>{const i=saved.findIndex(r=>r.digest===row.digest);if(i<0)saved.push(structuredClone(row));else saved[i]=structuredClone(row);},chunk:async(d,i)=>savedChunks.get(d+':'+i)??null,saveChunk:async(d,c)=>savedChunks.set(d+':'+c.index,structuredClone(c)),eraseChunks:async d=>{for(const k of savedChunks.keys())if(k.startsWith(d+':'))savedChunks.delete(k);},erase:async d=>{const i=saved.findIndex(r=>r.digest===d);if(i>=0)saved.splice(i,1);for(const k of savedChunks.keys())if(k.startsWith(d+':'))savedChunks.delete(k);}});rows.splice(0,rows.length,...saved);chunks.clear();for(const [k,v] of savedChunks)chunks.set(k,v);return result;});transactionTail=task.catch(()=>{});return task;}};
- const records={read:async account=>f.ids.find(i=>i.record.account===account)?.record??null};const relay=load('attachmentCustody').createAttachmentCustody({owner:f.ids[2].record.account,store:custodyStore,records,now:()=>clock,current:()=>true});
+ const records={read:async account=>f.ids.find(i=>i.record.account===account)?.record??null};const relay=load('attachmentCustody').createAttachmentCustody({owner:f.ids[2].record.account,store:custodyStore,records,now:()=>clock,current:()=>true,sendReceipt});
  const deps=i=>({owner:()=>active?f.ids[i].record.account:null,device:()=>f.ids[i].device.id,now:()=>clock,store,record:records.read,peers:()=>[f.ids[2].record.account],allowed:()=>true,
  request:async(_peer,raw)=>relay.receive(raw,{account:f.ids[i].record.account,device:f.ids[i].device.id,expiresAt:clock+60000}),
  readChunk:async(_job,index)=>f.chunks[index],writeChunk:async(_job,index,plain,current)=>{if(!current())throw Error('locked');written[index]=plain.slice();},

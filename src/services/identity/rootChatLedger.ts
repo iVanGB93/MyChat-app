@@ -25,6 +25,7 @@ function signedStorageRelay(m:RootChatMessage,relay?:string){
  if(m.signedMessageRelay||!relay||!m.messageStorageRelays?.includes(relay))return false;
  m.signedMessageRelay=relay;return true;
 }
+const CONTACT_STORAGE_LIMIT=2048;
 export const validRootReply=(r:unknown,owner:string,peer:string):r is RootChatReply=>{const v=r as RootChatReply;return !!v&&Object.keys(v).length===2&&idValid(v.id)&&(v.author===owner||v.author===peer);};
 const sameReply=(a?:RootChatReply,b?:RootChatReply)=>a?.id===b?.id&&a?.author===b?.author;
 const byteLength=(text:string)=>new TextEncoder().encode(text).length;
@@ -49,7 +50,7 @@ export function parseRootChatStorage(owner:string,raw:string,alreadyValidated=fa
   }
   if(!alreadyValidated){
   if(s.networkResetAt!==undefined&&!validCreationTime(s.networkResetAt)||s.cancelledNetworkWork!==undefined&&(!Array.isArray(s.cancelledNetworkWork)||s.cancelledNetworkWork.some(m=>!validPeer(m.peer)||!idValid(m.id))))throw Error('Invalid network reset history');
-  if(s.groupCustodyPeers!==undefined&&(!Array.isArray(s.groupCustodyPeers)||s.groupCustodyPeers.length>500||s.groupCustodyPeers.some(p=>!validPeer(p)))||!validProfileStorage(s,owner)||s.timestampPeers!==undefined&&(!Array.isArray(s.timestampPeers)||s.timestampPeers.length>500||s.timestampPeers.some(p=>!validPeer(p)))||s.version!==1||!Array.isArray(s.messages)||!Array.isArray(s.contacts)||s.contacts.length>500
+  if(s.groupCustodyPeers!==undefined&&(!Array.isArray(s.groupCustodyPeers)||s.groupCustodyPeers.length>500||s.groupCustodyPeers.some(p=>!validPeer(p)))||!validProfileStorage(s,owner)||s.timestampPeers!==undefined&&(!Array.isArray(s.timestampPeers)||s.timestampPeers.length>500||s.timestampPeers.some(p=>!validPeer(p)))||s.version!==1||!Array.isArray(s.messages)||!Array.isArray(s.contacts)||s.contacts.length>CONTACT_STORAGE_LIMIT
    ||s.hiddenChats!==undefined&&(!Array.isArray(s.hiddenChats)||s.hiddenChats.length>564||s.hiddenChats.some(k=>!validChat(k)))
    ||s.removedMessages!==undefined&&(!Array.isArray(s.removedMessages)||s.removedMessages.some(m=>!validPeer(m.peer)||!idValid(m.id)||!['incoming','outgoing'].includes(m.direction)))
    ||(s.imports!==undefined&&(!Array.isArray(s.imports)||s.imports.length>10||s.imports.some(v=>typeof v!=='string'||v.length>100)))
@@ -165,7 +166,7 @@ export function createRootChatLedger(d:OwnHistoryStore&{owner:string;current():b
    g.backup=d.signGroup(g);queueRootGroupBackup(s,d.owner,g,rootGroupDeliveryId(id,g.id,'signed-group-backup'));
   }
  }
- function contact(s:RootChatState,peer:string){let c=s.contacts.find(c=>c.account===peer);if(!c){if(s.contacts.length>=500)throw Error('Contact storage is full');c={account:peer,alias:'',blocked:false,accepted:false};s.contacts.push(c);}return c;}
+ function contact(s:RootChatState,peer:string){let c=s.contacts.find(c=>c.account===peer);if(!c){if(s.contacts.length>=CONTACT_STORAGE_LIMIT)throw Error('Contact storage is full');c={account:peer,alias:'',blocked:false,accepted:false};s.contacts.push(c);}return c;}
  function applyAction(s:RootChatState,peer:string,id:string,target:RootChatReply,kind:RootActionKind,text=''){
    if(!validPeer(peer))throw Error('Invalid identity');
    const c=contact(s,peer);if(c.blocked)throw Error('This identity is blocked');
