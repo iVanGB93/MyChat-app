@@ -5,6 +5,7 @@ export type {CustodyRow,CustodyStore,CustodyLimits} from './relayStorage.ts';
 import { custodyDigest, parseCustody, verifyCustody, CUSTODY_TTL, type CustodyEnvelope, type CustodyReceipt } from './custodyProtocol.ts';
 import { validAccountId } from './identityProtocol.ts';
 import type { IdentityRecordStore } from './identityAdmission.ts';
+import {parseRelayCustodyStamp,type StampCustody} from './relayCreditProof.ts';
 /** Optional immutable read path; mutation and acknowledgement still use transactions. */
 export function readCustodyStore<T>(store:CustodyStore,inspect:(rows:readonly CustodyRow[])=>T):Promise<T>{return store.read?store.read(inspect):store.transaction(inspect);}
 export const CUSTODY_LIMIT = 128;
@@ -39,6 +40,7 @@ export function validateCustodyRows(value: unknown, limits: CustodyLimits = DEFA
       || !/^[a-f0-9]{64}$/.test(r.id) || !/^[a-f0-9]{64}$/.test(r.recipientDevice) || !/^[a-f0-9]{64}$/.test(r.digest)
       || !Number.isSafeInteger(r.expires) || r.expires < CUSTODY_TTL || keys.has(r.sender + r.id)) throw Error('Invalid custody row');
     keys.add(r.sender + r.id);
+    if(r.stamp!==undefined&&!parseRelayCustodyStamp(r.stamp,r))throw Error('Invalid custody stamp');
     if (r.packet !== null) {
       const p = parseCustody(JSON.stringify(r.packet), r.expires - 1);
       if (!p || p.id !== r.id || p.sender !== r.sender || p.recipient !== r.recipient || p.recipientDevice !== r.recipientDevice
@@ -57,7 +59,8 @@ export function validateCustodyRows(value: unknown, limits: CustodyLimits = DEFA
  */
 export function createCustodyService(d: { owner: string; store: CustodyStore; records: IdentityRecordStore; now(): number; current(): boolean; stored?(packet:CustodyEnvelope):Promise<void>;
   receiveOwn?(packet:CustodyEnvelope,relay:string):Promise<CustodyReceipt|null>;
-  changed?(peer:string):void; scoreChanged?():void;trial?(event:TrialObservation):void;
+  changed?(peer:string):void; scoreChanged?():void;trial?(event:TrialObservation):void;stamp?:StampCustody;
+  verifiedCredits?:boolean;
 }) {
   const meter=createContributionMeter(d.now,d.scoreChanged);
   const limits = d.store.limits ?? DEFAULT_CUSTODY_LIMITS;
@@ -94,7 +97,7 @@ export function createCustodyService(d: { owner: string; store: CustodyStore; re
         return JSON.stringify({status:'ok',packet:row?.packet??null});
       });
     }
-    let deposited:CustodyEnvelope|null=null,changed:string|null=null;
+    let deposited:CustodyEnvelope|null=null,changed:string|null=null,earnFromReceipt=false;
     const delta:Partial<Record<ContributionEvent,number>>={};
     const result=await d.store.transaction(rows => {
       validateCustodyRows(rows, limits); prune(rows);
@@ -105,21 +108,27 @@ export function createCustodyService(d: { owner: string; store: CustodyStore; re
         if (packet.kind === 'receipt') {
           if (!old || old.recipient !== packet.recipient || old.recipientDevice !== packet.recipientDevice
             || old.expires !== packet.expires || old.digest !== packet.digest) return JSON.stringify({ status: 'rejected' });
+          earnFromReceipt=!d.verifiedCredits||!old.stamp;
           // Replace ciphertext atomically. A consumed receipt remains only a digest tombstone.
           if (old.packet) {if(old.packet.kind==='envelope'){changed=packet.sender;delta.recipientReceipts=1;}old.packet = packet;}
           return JSON.stringify({ status: 'accepted' });
         }
         const digest = custodyDigest(packet);
-        if (old) return JSON.stringify({ status: old.digest === digest ? (old.packet?.kind === 'envelope' ? 'held' : 'completed') : 'rejected' });
+        if(old){
+          if(old.digest!==digest)return JSON.stringify({status:'rejected'});
+          return JSON.stringify(old.packet?.kind==='envelope'?{status:'held',stamp:old.stamp}:{status:'completed'});
+        }
+        const binding={sender:packet.sender,recipient:packet.recipient,recipientDevice:packet.recipientDevice,
+          id:packet.id,expires:packet.expires,digest};
+        const stamp=d.stamp?.(binding,d.now());
         // Consumed receipts retain replay protection, but no longer occupy a live mailbox slot.
         if (rows.length >= limits.rows || rows.filter(r => r.packet !== null).length >= limits.live || rows.filter(r => r.packet !== null && r.sender === peer).length >= limits.perSender
           || rows.filter(r => r.packet !== null && r.recipient === packet!.recipient).length >= limits.perRecipient
-          || JSON.stringify(rows).length + JSON.stringify(packet).length + 600 > limits.bytes) return JSON.stringify({ status: 'full' });
-        rows.push({ sender: packet.sender, recipient: packet.recipient, recipientDevice: packet.recipientDevice,
-          id: packet.id, expires: packet.expires, digest, packet });
+          || JSON.stringify(rows).length + JSON.stringify({...binding,packet,stamp}).length + 100 > limits.bytes) return JSON.stringify({ status: 'full' });
+        rows.push({...binding,packet,...(stamp?{stamp}:{})});
         deposited=packet;delta.messagesHeld=1;
         changed=packet.recipient;
-        return JSON.stringify({ status: 'held' });
+        return JSON.stringify({ status:'held',stamp });
       }
       if (request.operation === 'poll') {
         // One packet per response; the caller may exclude already processed IDs for this pass.
@@ -136,7 +145,7 @@ export function createCustodyService(d: { owner: string; store: CustodyStore; re
       return JSON.stringify({ status: 'rejected' });
     });
     meter.commit(delta);
-    if(packet?.kind==='receipt'&&JSON.parse(result).status==='accepted')try{d.trial?.({kind:'relay-receipt',reference:trialReference(packet.sender,packet.id,packet.recipient)});}catch{}
+    if(packet?.kind==='receipt'&&earnFromReceipt)try{d.trial?.({kind:'relay-receipt',reference:trialReference(packet.sender,packet.id,packet.recipient)});}catch{}
     // Notify only after durable commit. Push failure must never undo custody or imply delivery.
     if(deposited&&d.current()&&d.stored)void Promise.resolve().then(()=>d.stored!(deposited!)).catch(()=>{});
     if(changed&&d.current())try{d.changed?.(changed);}catch{/* The committed row is recovered on reconnect. */}

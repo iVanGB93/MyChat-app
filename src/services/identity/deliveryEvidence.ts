@@ -5,6 +5,9 @@ import {validAccountId} from './identityProtocol.ts';
 export type DeliveryEvidence={version:1;method:'peer'|'custody'|'mixed';scope:'payload'|'receipt';relays:string[];at:number;partial:boolean};
 /** Recipient-attested application sources, not Internet routers or a reward proof. */
 export type ReceivedRoute={sources:string[];partial:boolean};
+export function isSingleCustodianRoute(route:ReceivedRoute|undefined,relay:string){
+ return route?.partial===false&&route.sources.length===1&&route.sources[0]===relay;
+}
 export function validReceivedRoute(value:unknown):value is ReceivedRoute {
  const r=value as ReceivedRoute;return !!r&&Object.keys(r).sort().join(',')==='partial,sources'&&typeof r.partial==='boolean'&&Array.isArray(r.sources)&&r.sources.length>0&&r.sources.length<=10&&r.sources.every(validAccountId)&&new Set(r.sources).size===r.sources.length;
 }

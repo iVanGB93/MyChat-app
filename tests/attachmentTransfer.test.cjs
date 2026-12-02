@@ -5,11 +5,11 @@ function createAttachmentTransfer(d){
  return makeTransfer({...policy,storage:{jobs:store,files:{readChunk,readChunks,writeChunk,writeChunks,commitFile,reuseFile,readPreview,savePreview,hasPreview}},connections:{peers,request,sharedPeers,bulkPeers:bulkPeers??peers,blockStreamPeers:blockStreamPeers??peers,uploadBatchPeers:uploadBatchPeers??peers,batchChunks,batchWindow:batchWindow??(()=>d.downloadWindow?Math.min(2,d.downloadWindow):1),bulkRequest:bulkRequest??request,directStream,serveStream,sendingStream}});
 }
 function directContext(t,overrides={}){
- const f=context(t),sender=createAttachmentTransfer(f.deps(0)),base=f.deps(1);
+ const f=context(t),charges=[],sender=createAttachmentTransfer({...f.deps(0),trial:(_owner,event)=>charges.push(event)}),base=f.deps(1);
  const peer={account:f.ids[1].record.account,device:f.ids[1].device.id,expiresAt:now+60000};
  const receiver=createAttachmentTransfer({...base,peers:()=>[f.ids[0].record.account],
   request:(_p,raw)=>sender.receive(raw,peer),...overrides(f,base)});
- return {...f,sender,receiver,begin:async()=>{await sender.enqueue(f.descriptor,'outgoing');await receiver.enqueue(f.descriptor,'incoming');}};
+ return {...f,sender,receiver,charges,begin:async()=>{await sender.enqueue(f.descriptor,'outgoing');await receiver.enqueue(f.descriptor,'incoming');}};
 }
 
 test('verified local reuse publishes a durable signed receipt with no payload requests',async t=>{
@@ -77,11 +77,12 @@ test('direct stream uses normal file verification and signed delivery receipt',a
  assert.equal((await f.job(0)).delivery.scope,'receipt');assert.equal((await f.job(0)).delivery.method,'peer');
 });
 test('recipient signed source report survives relay receipt polling without confusing receipt and payload routes',async t=>{
- const f=context(t,1_000_000),sender=createAttachmentTransfer(f.deps(0)),base=f.deps(1);let sourceReport;
+ const f=context(t,1_000_000),charges=[],sender=createAttachmentTransfer({...f.deps(0),trial:(_owner,event)=>charges.push(event)}),base=f.deps(1);let sourceReport;
  const receiver=createAttachmentTransfer({...base,signReceipt:async(m,route)=>{
   sourceReport=route;return a.signAttachmentReceipt(m,f.ids[1].signingSeed,f.ids[1].record,now,route);
  }});
  await sender.enqueue(f.descriptor,'outgoing');for(let i=0;i<6;i++)await sender.tick();
+ assert.deepEqual(charges,[]);
  await receiver.enqueue(f.descriptor,'incoming');for(let i=0;i<8;i++)await receiver.tick();
  f.advance(30001);await sender.tick();
  assert.equal((await f.job(1)).phase,'complete',JSON.stringify({phase:(await f.job(1)).phase,error:(await f.job(1)).error,cursor:(await f.job(1)).cursor}));
@@ -90,6 +91,9 @@ test('recipient signed source report survives relay receipt polling without conf
  assert.deepEqual((await f.job(0)).receipt.route,sourceReport);
  assert.equal((await f.job(0)).delivery.scope,'payload');
  assert.deepEqual((await f.job(0)).delivery.relays,sourceReport.sources);
+ assert.equal(charges.length,1);
+ assert.equal(charges[0].kind,'media-relay-use');
+ assert.equal(charges[0].blocks,1);
  assert.equal((await f.job(1)).phase,'complete');
 });
 
@@ -101,6 +105,8 @@ test('DTLS sender does not need encrypted relay block capabilities',async t=>{
  await f.begin();await f.receiver.tick();await f.receiver.tick();
  assert.equal(attempts,1);assert.equal(bulk,0);assert.equal((await f.job(1)).phase,'complete');
  assert((await f.job(0)).receipt);
+ await f.sender.tick();assert.equal((await f.job(0)).phase,'complete');
+ assert.deepEqual(f.charges,[]);
 });
 
 test('unavailable DTLS-only sender cannot receive plaintext through block fallback',async t=>{
@@ -859,14 +865,19 @@ test('ready receiver gets a bounded head start; stalled pull cannot starve custo
 });
 
 test('sender recovers a verified recipient receipt when the custodian is disconnected',async t=>{
- const f=context(t,1000),receiver=createAttachmentTransfer(f.deps(1));
- const incoming=await receiver.enqueue(f.descriptor,'incoming');
- const receipt=a.signAttachmentReceipt(f.manifest,f.ids[1].signingSeed,f.ids[1].record,now);
+ const f=context(t,1000),charges=[],receiver=createAttachmentTransfer(f.deps(1)),custodian=f.ids[2].record.account;
+ const manifest=a.signAttachmentManifest({...f.manifest,bytes:25_000_000},f.ids[0].signingSeed,f.ids[0].record,now);
+ const descriptor={...f.descriptor,manifest};
+ const incoming=await receiver.enqueue(descriptor,'incoming');
+ const receipt=a.signAttachmentReceipt(manifest,f.ids[1].signingSeed,f.ids[1].record,now,{sources:[custodian],partial:false});
  assert(await f.store.save({...incoming,revision:1,phase:'complete',receipt},0,()=>true));
- const sender=createAttachmentTransfer({...f.deps(0),peers:()=>[f.manifest.recipient],request:(_peer,raw)=>receiver.receive(raw,{account:f.manifest.sender,device:f.manifest.senderDevice,expiresAt:now+60000})});
- const outgoing=await sender.enqueue(f.descriptor,'outgoing');
- assert(await f.store.save({...outgoing,revision:1,phase:'confirming',cursor:1,relay:f.ids[2].record.account,custodians:[f.ids[2].record.account]},0,()=>true));
- await sender.tick();assert.equal((await f.job(0)).phase,'complete');assert.deepEqual((await f.job(0)).receipt,receipt);assert.equal(f.chunks.size,0);assert.deepEqual(f.complete,['outgoing']);
+ const sender=createAttachmentTransfer({...f.deps(0),trial:(_owner,event)=>charges.push(event),peers:()=>[manifest.recipient],request:(_peer,raw)=>receiver.receive(raw,{account:manifest.sender,device:manifest.senderDevice,expiresAt:now+60000})});
+ const outgoing=await sender.enqueue(descriptor,'outgoing');
+ assert(await f.store.save({...outgoing,revision:1,phase:'confirming',cursor:3,relay:custodian,custodians:[custodian]},0,()=>true));
+ await sender.tick();
+ const finished=await f.store.get(manifest.sender,outgoing.digest);
+ assert.equal(finished.phase,'complete');assert.deepEqual(finished.receipt,receipt);assert.equal(f.chunks.size,0);assert.deepEqual(f.complete,['outgoing']);
+ await sender.tick();assert.deepEqual(charges.map(event=>event.blocks),[3]);
 });
 test('recipient status cannot complete sender without a valid signed receipt',async t=>{
  const f=context(t,1000),sender=createAttachmentTransfer({...f.deps(0),peers:()=>[f.manifest.recipient],request:async()=>JSON.stringify({status:'completed',receipt:{signature:'invalid'}})});

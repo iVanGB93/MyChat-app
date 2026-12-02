@@ -21,6 +21,9 @@ export interface CustodyReceipt {
   recipientDevice: string; expires: number; digest: string; signature: string;
   route?:ReceivedRoute;routeSignature?:string;
 }
+export interface RelayCustodyStamp {
+  version:1; relay:string; device:string; acceptedAt:number; signature:string;
+}
 const hex = (v: unknown, n: number): v is string => typeof v === 'string' && v.length === n * 2 && /^[a-f0-9]+$/.test(v);
 const bytes = (v: unknown[]) => utf8ToBytes(JSON.stringify(v));
 const header = (e: CustodyEnvelope) => ['axonic-custody-envelope-v1', e.id, e.sender, e.senderDevice,

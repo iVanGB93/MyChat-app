@@ -2,7 +2,8 @@ import type {AttachmentDescriptor,AttachmentPhase,AttachmentJob} from './attachm
 export type {AttachmentDescriptor,AttachmentPhase,AttachmentJob} from './attachmentTypes.ts';
 import type {AttachmentTransferStorage,AttachmentTransferConnections} from './attachmentTransferPorts.ts';
 export type {AttachmentJobStore} from './attachmentTransferPorts.ts';
-import {receiptDeliveryEvidence,validDeliveryEvidence,type DeliveryEvidence,type ReceivedRoute} from './deliveryEvidence.ts';
+import {isSingleCustodianRoute,receiptDeliveryEvidence,validDeliveryEvidence,type DeliveryEvidence,type ReceivedRoute} from './deliveryEvidence.ts';
+import {trialReference,type TrialObservation} from './trialCredits.ts';
 import {createOrderedReadAhead} from './orderedReadAhead.ts';
 import {ATTACHMENT_ACTIVE_JOB_LIMIT,createAttachmentWorkSelection,createAttachmentReadinessProbe} from './attachmentSchedule.ts';
 import {attachmentRouteSnapshot,attachmentRouteCandidates,attachmentRouteNeedsSelection,selectAttachmentCustodian,
@@ -59,6 +60,7 @@ export function createAttachmentTransfer(d:{
  signReceipt(manifest:AttachmentManifest,route?:ReceivedRoute):Promise<AttachmentReceipt>;
  firstRelayBlock?(job:AttachmentJob,relay:string):void;
  stored?(job:AttachmentJob,current:()=>boolean,relay:string):Promise<void>;
+ trial?(owner:string,event:TrialObservation):void;
  completed(job:AttachmentJob,current:()=>boolean):Promise<void>;
 }){
  const processing=d.measureProcessing??((_stage,work)=>work());
@@ -86,7 +88,15 @@ export function createAttachmentTransfer(d:{
   const key=job.owner+':'+job.direction+':'+job.digest;
   if(published.has(key))return;
   await d.completed(job,current);
-  if(current()){if(published.size>=128)published.clear();published.add(key);}
+  if(!current())return;
+  const {manifest}=job.descriptor,route=job.receipt?.route,custodian=route?.sources[0];
+  if(job.direction==='outgoing'&&custodian&&custodian!==manifest.sender&&job.custodians.includes(custodian)
+   &&isSingleCustodianRoute(route,custodian)){
+   try{d.trial?.(job.owner,{kind:'media-relay-use',reference:trialReference(manifest.sender,manifest.id,manifest.recipient),blocks:total(job)});}
+   catch{/* Trial accounting does not block delivery. */}
+  }
+  if(published.size>=128)published.clear();
+  published.add(key);
  }
 
  // Custody publication is durable and idempotent. Polling a held file must not

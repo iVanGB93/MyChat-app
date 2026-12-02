@@ -21,6 +21,10 @@ function storageRelay(m:RootChatMessage,attachment:boolean,relay?:string){
  const key=attachment?'attachmentStorageRelays':'messageStorageRelays',old=m[key]??[];
  if(old.includes(relay)||old.length>=10)return false;m[key]=[...old,relay];return true;
 }
+function signedStorageRelay(m:RootChatMessage,relay?:string){
+ if(m.signedMessageRelay||!relay||!m.messageStorageRelays?.includes(relay))return false;
+ m.signedMessageRelay=relay;return true;
+}
 export const validRootReply=(r:unknown,owner:string,peer:string):r is RootChatReply=>{const v=r as RootChatReply;return !!v&&Object.keys(v).length===2&&idValid(v.id)&&(v.author===owner||v.author===peer);};
 const sameReply=(a?:RootChatReply,b?:RootChatReply)=>a?.id===b?.id&&a?.author===b?.author;
 const byteLength=(text:string)=>new TextEncoder().encode(text).length;
@@ -443,19 +447,20 @@ c.accepted=true;
    try{onInserted?.(s);}catch{/* Presentation cannot invalidate a committed message. */}
    return true;
   },false,privateReceiveScope(from,id,raw)),
-  networkStoredGroup:(grants:{recipient:string;id:string;expires:number}[],relay?:string)=>run(async()=>{
+  networkStoredGroup:(grants:{recipient:string;id:string;expires:number}[],relay?:string,verified?:ReadonlySet<string>)=>run(async()=>{
    const s=await read();let changed=false;
    for(const e of grants){if(!Number.isSafeInteger(e.expires)||e.expires<=d.now())continue;
     const m=s.messages.find(m=>m.direction==='outgoing'&&m.peer===e.recipient&&m.id===e.id);
-    if(m&&m.status!=='delivered'){if(storageRelay(m,false,relay))changed=true;if((m.networkStoredUntil??0)<e.expires){m.networkStoredUntil=e.expires;if(rootMessageStatus(m,d.now())==='stored')m.storedAt??=d.now();changed=true;}}
+    if(m&&m.status!=='delivered'){if(storageRelay(m,false,relay))changed=true;if(verified?.has(e.id)&&signedStorageRelay(m,relay))changed=true;if((m.networkStoredUntil??0)<e.expires){m.networkStoredUntil=e.expires;if(rootMessageStatus(m,d.now())==='stored')m.storedAt??=d.now();changed=true;}}
    }if(changed)await save(s);
   },false,{deliveryIds:[...new Set(grants.map(g=>g.id))]}),
-  networkStored:(peer:string,id:string,until:number,attachment=false,relay?:string)=>run(async()=>{
+  networkStored:(peer:string,id:string,until:number,attachment=false,relay?:string,verified=false)=>run(async()=>{
    if(!Number.isSafeInteger(until)||until<=d.now())return;
    const s=await read(),m=s.messages.find(m=>m.peer===peer&&m.id===id&&m.direction==='outgoing');
    if(!m||m.status==='delivered'||attachment&&!m.attachment)return;
    const field=attachment?'attachmentStoredUntil':'networkStoredUntil';
-   const changed=storageRelay(m,attachment,relay);if((m[field]??0)>=until&&!changed)return;m[field]=Math.max(m[field]??0,until);if(rootMessageStatus(m,d.now())==='stored')m.storedAt??=d.now();await save(s);
+   const changed=storageRelay(m,attachment,relay),signed=verified&&!attachment&&signedStorageRelay(m,relay);
+   if((m[field]??0)>=until&&!changed&&!signed)return;m[field]=Math.max(m[field]??0,until);if(rootMessageStatus(m,d.now())==='stored')m.storedAt??=d.now();await save(s);
   },false,{peer,ids:[id]}),
   delivered:(peer:string,id:string,evidence?:DeliveryEvidence)=>run(async()=>{const s=await read();const request=s.profileRequests?.find(p=>p.peer===peer&&p.id===id);if(request){s.profileRequests=s.profileRequests!.filter(p=>p!==request);await save(s);return;}
    const profile=s.ownProfile,delivery=s.profileDeliveries?.find(p=>p.peer===peer);if(profile&&delivery){for(let i=0;i<profileCount(profile.manifest);i++)if(profilePartId(d.owner,peer,profile.manifest,i)===id){if(delivery.acked.includes(i))return;delivery.acked.push(i);await save(s);const next=pendingProfiles(s,d.owner).find(p=>p.peer===peer);if(next)d.queued?.(peer,next.id);return;}}

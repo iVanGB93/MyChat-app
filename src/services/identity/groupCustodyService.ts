@@ -6,6 +6,7 @@ import {custodyDigest,parseCustody,verifyCustody,type CustodyEnvelope,type Custo
 import {groupCustodyDigest,matchesGroupGrant,validGroupCustodyPayload,verifyGroupCustodyPayload,type GroupCustodyPayload} from './groupCustodyProtocol.ts';
 import {validAccountId} from './identityProtocol.ts';
 import type {IdentityRecordStore} from './identityAdmission.ts';
+import {parseRelayCustodyStamp,type StampCustody} from './relayCreditProof.ts';
 export const GROUP_CUSTODY_LIMITS={jobs:4096,perSender:1024,perRecipient:2048,bytes:64*1024*1024};
 /** Limits are charged before accepting responsibility. An incomplete staged job
  * is never reported held; recipient grants are committed as one delivery job. */
@@ -27,16 +28,20 @@ export function validateGroupCustodyRows(rows:GroupCustodyRow[]){
    if(v.receipt&&(!parseCustody(JSON.stringify(v.receipt),r.expires-1)||v.receipt.kind!=='receipt'||v.receipt.sender!==r.sender||v.receipt.id!==v.id||v.receipt.recipient!==v.recipient||v.receipt.recipientDevice!==v.recipientDevice||v.receipt.digest!==v.digest||v.receipt.expires!==r.expires))throw Error('Invalid group receipt');
    if(r.accepted&&!v.grant&&!v.receipt&&!v.consumed)throw Error('Incomplete accepted group');
    if(v.consumed&&v.receipt)throw Error('Invalid consumed group receipt');
+   if(v.stamp!==undefined&&(!r.accepted||!parseRelayCustodyStamp(v.stamp,{...v,sender:r.sender,expires:r.expires})))throw Error('Invalid group custody stamp');
   }
  }
 }
 export function createGroupCustodyService(d:{owner:string;store:GroupCustodyStore;records:IdentityRecordStore;now():number;current():boolean;stored?(grant:CustodyEnvelope):Promise<void>;
  receiveOwn?(grant:CustodyEnvelope,payload:GroupCustodyPayload,relay:string):Promise<CustodyReceipt|null>;
- changed?(peer:string):void;scoreChanged?():void;trial?(event:TrialObservation):void;
+ changed?(peer:string):void;scoreChanged?():void;trial?(event:TrialObservation):void;stamp?:StampCustody;
+ verifiedCredits?:boolean;
 }){
  const meter=createContributionMeter(d.now,d.scoreChanged);
  let queued=0,replicating=false,nextReplica=0;
  const reply=(status:string,extra:object={})=>JSON.stringify({status,...extra});
+ const held=(row:GroupCustodyRow,peer:string)=>reply('held',peer===row.sender&&row.recipients.some(v=>v.stamp)
+  ?{stamps:Object.fromEntries(row.recipients.filter(v=>v.stamp).map(v=>[v.id,v.stamp]))}:{});
  const sweep=(rows:GroupCustodyRow[])=>{for(let i=rows.length-1;i>=0;i--)if(rows[i].expires<=d.now()||rows[i].accepted&&rows[i].recipients.every(v=>v.consumed)||!rows[i].accepted&&rows[i].stagedUntil<=d.now())rows.splice(i,1);};
  async function handle(peer:string,raw:string){
   const q=JSON.parse(raw);let payload:GroupCustodyPayload|undefined,packet:CustodyEnvelope|CustodyReceipt|undefined;
@@ -63,13 +68,14 @@ export function createGroupCustodyService(d:{owner:string;store:GroupCustodyStor
    const p=parseCustody(JSON.stringify(q.packet),d.now());if(!p||p.kind!==(q.operation==='group-grant'?'envelope':'receipt')||p.kind==='receipt'&&p.recipient!==peer||!await verifyCustody(p,d.records,d.now())||!d.current())return reply('rejected');packet=p;
   }
   const wakes:CustodyEnvelope[]=[],changed=new Set<string>();
+  let earnFromReceipt=false;
   const delta:Partial<Record<ContributionEvent,number>>={};
   const result=await d.store.transaction(rows=>{
    validateGroupCustodyRows(rows);sweep(rows);if(!d.current())return reply('rejected');
    if(payload){
     if(payload.expires<=d.now()||payload.sender===d.owner||payload.recipients.some(r=>r.recipient===d.owner))return reply('rejected');
     const digest=groupCustodyDigest(payload),old=rows.find(r=>r.sender===payload!.sender&&r.id===payload!.id);
-    if(old){if(peer===old.sender&&old.digest===digest)old.source=peer;return reply(old.digest!==digest?'conflict':old.accepted?'held':'staged');}
+    if(old){if(peer===old.sender&&old.digest===digest)old.source=peer;return old.digest!==digest?reply('conflict'):old.accepted?held(old,peer):reply('staged');}
     if(rows.length>=GROUP_CUSTODY_LIMITS.jobs||rows.filter(r=>r.sender===payload!.sender).length>=GROUP_CUSTODY_LIMITS.perSender||payload.recipients.some(p=>rows.filter(r=>r.recipients.some(v=>v.recipient===p.recipient&&!v.consumed)).length>=GROUP_CUSTODY_LIMITS.perRecipient))return reply('full');
     const row:GroupCustodyRow={source:peer,sender:payload.sender,id:payload.id,digest,expires:payload.expires,accepted:false,stagedUntil:Math.min(payload.expires,d.now()+300000),payload,recipients:payload.recipients.map(v=>({...v,grant:null,receipt:null,consumed:false}))};
     // Reserve room for the largest permitted grant per recipient up front.
@@ -84,29 +90,35 @@ export function createGroupCustodyService(d:{owner:string;store:GroupCustodyStor
     }return reply('ok',{packet:null});
    }
    const row=rows.find(r=>r.id===q.id&&r.sender===(packet?.sender??q.sender));if(!row)return reply('missing');
-   if(q.operation==='group-status'){if(peer!==row.sender||q.digest!==row.digest)return reply('rejected');return reply(row.accepted?'held':'staged');}
+   if(q.operation==='group-status'){if(peer!==row.sender||q.digest!==row.digest)return reply('rejected');return row.accepted?held(row,peer):reply('staged');}
    if(q.operation==='group-grant'&&packet?.kind==='envelope'){
     const v=row.recipients.find(v=>v.id===packet!.id);if(!v||!row.payload||!matchesGroupGrant(row.payload,packet))return reply('rejected');
-    if(!v.receipt&&!v.consumed)v.grant=packet;return reply(row.accepted?'held':'staged');
+    if(!row.accepted&&!v.receipt&&!v.consumed)v.grant=packet;return reply(row.accepted?'held':'staged');
    }
    if(q.operation==='group-commit'){
     // A relay may replicate the signed job. It cannot alter the audience or
     // manufacture missing grants; all recipients must have validated proofs.
-    if(row.digest!==q.digest)return reply('rejected');if(row.accepted)return reply('held');
+    if(row.digest!==q.digest)return reply('rejected');if(row.accepted)return held(row,peer);
     if(row.recipients.some(v=>!v.grant))return reply('incomplete');row.accepted=true;delta.groupsHeld=1;
-    for(const v of row.recipients){wakes.push(v.grant!);changed.add(v.recipient);}return reply('held');
+    const acceptedAt=d.now();
+    for(const v of row.recipients){
+     if(peer===row.sender&&row.source===row.sender&&d.stamp)v.stamp=d.stamp({...v,sender:row.sender,expires:row.expires},acceptedAt);
+     wakes.push(v.grant!);changed.add(v.recipient);
+    }return held(row,peer);
    }
    if(q.operation==='group-receipt'&&packet?.kind==='receipt'&&row.accepted){
     const v=row.recipients.find(v=>v.id===packet!.id);if(!v||packet.expires!==row.expires||packet.digest!==v.digest||packet.recipient!==v.recipient||packet.recipientDevice!==v.recipientDevice)return reply('rejected');
+    earnFromReceipt=!d.verifiedCredits||!v.stamp;
     if(!v.consumed){if(!v.receipt){changed.add(row.sender);delta.recipientReceipts=1;}v.receipt=packet;}
-    if(row.recipients.every(v=>v.receipt||v.consumed)){row.payload=null;for(const recipient of row.recipients)recipient.grant=null;}
+    v.grant=null;
+    if(row.recipients.every(v=>v.receipt||v.consumed))row.payload=null;
     return reply('accepted');
    }
    if(q.operation==='group-consume'&&peer===row.sender&&row.accepted){const v=row.recipients.find(v=>v.id===q.messageId&&v.digest===q.digest);if(!v||!v.receipt&&!v.consumed)return reply('rejected');v.receipt=null;v.consumed=true;return reply('accepted');}
    return reply('rejected');
   });
   meter.commit(delta);
-  if(packet?.kind==='receipt'&&JSON.parse(result).status==='accepted')try{d.trial?.({kind:'relay-receipt',reference:trialReference(packet.sender,packet.id,packet.recipient)});}catch{}
+  if(packet?.kind==='receipt'&&earnFromReceipt)try{d.trial?.({kind:'relay-receipt',reference:trialReference(packet.sender,packet.id,packet.recipient)});}catch{}
   // Never notify or report held before the transaction successfully commits.
   if(d.current())for(const grant of wakes)void Promise.resolve().then(()=>d.stored?.(grant)).catch(()=>{});
   if(d.current())for(const peer of changed)try{d.changed?.(peer);}catch{/* Retain committed work. */}

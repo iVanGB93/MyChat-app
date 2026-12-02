@@ -19,6 +19,12 @@ test('route display distinguishes receipt paths, payload sources and unknown med
  assert.match(info.messageInfoRoutes(m)[1].value,/Peer connection and relay custody/);
  assert.match(info.messageInfoRoutes(m)[1].value,/Partial observation/);
 });
+test('a verified storage signature is shown once without implying delivery',()=>{
+ const rows=info.messageInfoRoutes({direction:'outgoing',peer:'recipient',messageStorageRelays:['relay'],signedMessageRelay:'relay'});
+ assert.equal(rows[1].label,'Relay-signed message storage');
+ assert.match(rows[0].value,/Unknown/);
+ assert.equal(rows.length,2);
+});
 test('status timeline preserves unknown historical times and expired custody evidence',()=>{
  const legacy={direction:'outgoing',at:1,status:'delivered',read:true};
  assert.deepEqual(info.messageInfoTimeline(legacy).map(r=>r.at),[undefined,undefined,undefined]);

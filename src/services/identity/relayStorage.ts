@@ -1,5 +1,5 @@
 import type {AttachmentManifest,AttachmentChunk,AttachmentReceipt} from './attachmentProtocol.ts';
-import type {CustodyEnvelope,CustodyReceipt} from './custodyProtocol.ts';
+import type {CustodyEnvelope,CustodyReceipt,RelayCustodyStamp} from './custodyProtocol.ts';
 import type {GroupCustodyPayload} from './groupCustodyProtocol.ts';
 
 /** Relay-only persistence ports. No private file key, own-chat ledger or network.
@@ -22,12 +22,12 @@ export interface AttachmentStore {transaction<T>(work:(tx:AttachmentTransaction)
 export interface GroupCustodyRow {
  sender:string;id:string;digest:string;expires:number;accepted:boolean;stagedUntil:number;source?:string;replicated?:string;
  payload:GroupCustodyPayload|null;
- recipients:{id:string;recipient:string;recipientDevice:string;digest:string;grant:CustodyEnvelope|null;receipt:CustodyReceipt|null;consumed:boolean}[];
+ recipients:{id:string;recipient:string;recipientDevice:string;digest:string;grant:CustodyEnvelope|null;receipt:CustodyReceipt|null;consumed:boolean;stamp?:RelayCustodyStamp}[];
 }
 export interface GroupCustodyStore {revision?():number|string;transaction<T>(change:(rows:GroupCustodyRow[])=>T):Promise<T>}
 
 export interface CustodyRow { sender: string; recipient: string; id: string; recipientDevice: string;
-  expires: number; digest: string; packet: CustodyEnvelope | CustodyReceipt | null }
+  expires: number; digest: string; packet: CustodyEnvelope | CustodyReceipt | null; stamp?:RelayCustodyStamp }
 /** Store must serialize transactions across ALL instances sharing the same owner. Commit or throw. */
 export interface CustodyStore { revision?():number|string; read?<T>(inspect:(rows:readonly CustodyRow[])=>T):Promise<T>; limits?: CustodyLimits; transaction<T>(change: (rows: CustodyRow[]) => T): Promise<T> }
 

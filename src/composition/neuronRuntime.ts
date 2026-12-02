@@ -258,14 +258,14 @@ function createLocalAccountNetwork(recoveryPeers:()=>ReadonlySet<string>|undefin
     relays:runtime.custodians,depositRelays:raw=>wakeCustodians(runtime.custodians(),raw),eventDriven:peer=>runtime.eventCustodians().includes(peer),
     request:runtime.custodyRequest,seal:(...args)=>localAccount.sealCustody(...args),
     receive:receivePolledCustody,
-    held:(envelope,relay)=>recordMessageCustody(envelope,relay,'private'),
+    held:(envelope,relay,verified)=>recordMessageCustody(envelope,relay,'private',verified),
     confirmReceipt:confirmMessageReceipt,
   });
   const groupCourier=createGroupCustodyCourier({receiptAccepted,owner,now:Date.now,records:{...operationalRecords,read:async account=>account===owner()?localAccount.publicRecord():operationalRecords.read(account)},own:ownCustody,
     compatible:async peer=>(await metadataReads.read()).groupCustodyPeers?.includes(peer)===true,relays:runtime.groupCustodians,depositRelays:raw=>wakeCustodians(runtime.groupCustodians(),raw),eventDriven:peer=>runtime.eventCustodians().includes(peer),request:runtime.custodyRequest,allowed:peer=>!blocked.has(peer),
     store:{read:async account=>{const raw=await AsyncStorage.getItem('@axonic_group_outbox_v1:'+account);if(raw&&raw.length>GROUP_CUSTODY_LIMITS.bytes)throw Error('Group outbox capacity');const rows=raw?JSON.parse(raw):[];if(!Array.isArray(rows)||rows.length>GROUP_CUSTODY_LIMITS.perSender)throw Error('Invalid group outbox');return rows;},write:(account,rows)=>AsyncStorage.setItem('@axonic_group_outbox_v1:'+account,JSON.stringify(rows))},
     heldGroup:recordGroupCustody,seal:localAccount.sealGroupCustody,receive:(envelope,payload,relay)=>receivePolledCustody(envelope,relay,payload),
-    held:(envelope,relay)=>recordMessageCustody(envelope,relay,'group'),
+    held:(envelope,relay,verified)=>recordMessageCustody(envelope,relay,'group',verified),
     confirm:(receipt,current,relay)=>confirmMessageReceipt(receipt,current,relay,true),
   });
   const inboxEvents=createCustodyEvents({current:()=>!stopped&&!!owner(),now:Date.now,peers:runtime.eventCustodians,request:runtime.custodyRequest,scheduled:()=>noticeWork.changed(),reconcile:peer=>{courier.resume(peer);groupCourier.resume(peer);privateInboxWork.changed();groupInboxWork.changed();}});

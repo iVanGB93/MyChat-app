@@ -10,6 +10,7 @@ import type {IdentityRecordStore} from './identityAdmission.ts';
 import type {sealGroupCustody} from './groupCustodyProtocol.ts';
 import type {OwnCustodyStore} from './normalChatContracts.ts';
 import {createRelayPollSchedule} from './relayPollSchedule.ts';
+import {verifyRelayCustodyStamp} from './relayCreditProof.ts';
 export interface GroupOutboxEntry {job:GroupCustodyJob;relay:string|null;consumed:string[]}
 export interface GroupOutboxStore {read(owner:string):Promise<GroupOutboxEntry[]>;write(owner:string,rows:GroupOutboxEntry[]):Promise<void>}
 export function validateGroupOutbox(rows:GroupOutboxEntry[],owner:string){
@@ -26,7 +27,7 @@ export function validateGroupOutbox(rows:GroupOutboxEntry[],owner:string){
 export function createGroupCustodyCourier(d:{owner():string|null;now():number;records:IdentityRecordStore;own:OwnCustodyStore;store:GroupOutboxStore;eventDriven?(peer:string):boolean;receiptAccepted?(sender:string,id:string):void;
  compatible(peer:string):Promise<boolean>;relays():string[];depositRelays?(raw:string):string[];request(peer:string,raw:string):Promise<string|null>;allowed(peer:string):boolean;
  seal(id:string,text:string,recipients:Parameters<typeof sealGroupCustody>[0]['recipients']):Promise<GroupCustodyJob>;
- receive(e:CustodyEnvelope,p:GroupCustodyPayload,relay:string):Promise<CustodyReceipt|null>;held(e:CustodyEnvelope,relay:string):Promise<void>;heldGroup?(envelopes:CustodyEnvelope[],relay:string):Promise<void>;confirm(r:CustodyReceipt,current:()=>boolean,relay:string):Promise<boolean>}){
+ receive(e:CustodyEnvelope,p:GroupCustodyPayload,relay:string):Promise<CustodyReceipt|null>;held(e:CustodyEnvelope,relay:string,verified?:boolean):Promise<void>;heldGroup?(envelopes:CustodyEnvelope[],relay:string,verified?:ReadonlySet<string>):Promise<void>;confirm(r:CustodyReceipt,current:()=>boolean,relay:string):Promise<boolean>}){
  let epoch=0,stopped=false,depositing=false,pollCursor=0;let writes:Promise<unknown>=Promise.resolve();
  const polls=createRelayPollSchedule(d.now,3,d.eventDriven);
  const lease=()=>{const owner=d.owner(),version=epoch;return {owner,current:()=>!!owner&&!stopped&&epoch===version&&d.owner()===owner};};
@@ -84,14 +85,21 @@ export function createGroupCustodyCourier(d:{owner():string|null;now():number;re
      let begin=entry.relay===peer?await request(peer,{operation:'group-status',sender:l.owner,id,digest:groupCustodyDigest(entry.job.payload)}):null;
      if(!l.current())return false;
      if(begin?.status!=='held')begin=await request(peer,{operation:'group-begin',payload:entry.job.payload});if(!l.current())return false;
-     let held=begin?.status==='held';
      if(begin?.status==='staged'){
       let complete=true;for(const packet of entry.job.grants){if(!l.current())return false;const r=await request(peer,{operation:'group-grant',id,packet});if(!['staged','held'].includes(r?.status)){complete=false;break;}}
-      if(complete&&l.current()&&entry.job.grants.every(e=>d.allowed(e.recipient)))held=(await request(peer,{operation:'group-commit',sender:l.owner,id,digest:groupCustodyDigest(entry.job.payload)}))?.status==='held';
+      if(complete&&l.current()&&entry.job.grants.every(e=>d.allowed(e.recipient)))begin=await request(peer,{operation:'group-commit',sender:l.owner,id,digest:groupCustodyDigest(entry.job.payload)});
      }
-     if(held&&l.current()){
+     if(begin?.status==='held'&&l.current()){
       await change(l.owner!,l.current,rows=>{const r=rows.find(r=>r.job.payload.id===id);if(r)r.relay=peer;});
-      if(d.heldGroup)await d.heldGroup(entry.job.grants,peer);else for(const e of entry.job.grants)if(l.current())await d.held(e,peer);return l.current();
+      const verified=new Set<string>();
+      if(begin.stamps&&typeof begin.stamps==='object')for(const grant of entry.job.grants){
+       if(!l.current())return false;
+       if(await verifyRelayCustodyStamp(begin.stamps[grant.id],{...grant,digest:custodyDigest(grant)},peer,d.records,d.now()))verified.add(grant.id);
+      }
+      if(!l.current())return false;
+      if(d.heldGroup)await d.heldGroup(entry.job.grants,peer,verified);
+      else for(const e of entry.job.grants)if(l.current())await d.held(e,peer,verified.has(e.id));
+      return l.current();
      }
     }return false;
    }finally{depositing=false;}

@@ -28,7 +28,7 @@ export function createNeuronConnections(d: {
   if (!accountPattern.test(d.localAccount) || !Number.isInteger(limit) || limit < 1 || limit > 20) throw Error('Invalid neuron configuration');
   type Candidate = { value: NeuronCandidate; failures: number; retryAt: number };
   type Slot = { candidate: NeuronCandidate; controller: AbortController; deadline: number;
-    state: 'authenticating' | 'connected' | 'closing'; link?: NeuronLink; failed: boolean; promotion: boolean };
+    state: 'authenticating' | 'connected' | 'closing'; link?: NeuronLink; failed: boolean; promotion: boolean; inbound: boolean };
   const candidates = new Map<string, Candidate>(), slots = new Map<string, Slot>();
   const upgrades = new Map<string, Slot>();
   const inboundPromotionRetry = new Map<string, number>();
@@ -42,6 +42,8 @@ export function createNeuronConnections(d: {
   function fail(slot: Slot) {
     if (slot.failed) return;
     slot.failed = true;
+    // An unauthenticated caller claiming a known account cannot delay our dial.
+    if (slot.inbound && !slot.link && !slot.promotion) return;
     const c = candidates.get(slot.candidate.account);
     if (c) {
       c.failures = Math.min(7, c.failures + 1);
@@ -72,13 +74,15 @@ export function createNeuronConnections(d: {
     candidates.set(c.account, { value: { ...c }, failures: old?.failures ?? 0, retryAt: old?.retryAt ?? 0 });
     return true;
   }
-  function start(candidate: NeuronCandidate, open: OpenNeuron) {
+  function start(candidate: NeuronCandidate, open: OpenNeuron, inbound = false) {
     if (stopped || !allowed(candidate) || !valid(candidate) || upgrades.has(candidate.account)) return false;
     const previous = slots.get(candidate.account);
     if(previous&&protectedSlot(previous))return false;
     if (previous && (previous.state !== 'connected' || rank(candidate) >= rank(previous.candidate))) return false;
     const known = candidates.get(candidate.account);
-    if (known && known.retryAt > d.now()) return false;
+    // A cooling-down dial must not reject the other side's incoming retry.
+    // An inbound upgrade still respects backoff while a working link exists.
+    if (known && known.retryAt > d.now() && (!inbound || previous)) return false;
     if (previous && !known && ((inboundPromotionRetry.get(candidate.account) ?? 0) > d.now()
       || inboundPromotionRetry.size >= 128 && !inboundPromotionRetry.has(candidate.account))) return false;
     if (occupied() >= limit && previous && upgrades.size === 0) {
@@ -95,7 +99,7 @@ export function createNeuronConnections(d: {
     }
     if (occupied() >= limit) return false;
     const slot: Slot = { candidate: { ...candidate }, controller: new AbortController(),
-      deadline: d.now() + (candidate.endpoint.startsWith('rtc:') ? 25_000 : 10_000), state: 'authenticating', failed: false, promotion: !!previous };
+      deadline: d.now() + (candidate.endpoint.startsWith('rtc:') ? 25_000 : 10_000), state: 'authenticating', failed: false, promotion: !!previous, inbound };
     // Keep the working link until the preferred route authenticates. The extra
     // handshake consumes a real pool slot; no connection limit is exceeded.
     const owner = previous ? upgrades : slots;
@@ -192,7 +196,7 @@ export function createNeuronConnections(d: {
      * An incoming socket's address is not a discovered listening endpoint.
      */
     accept(candidate: NeuronCandidate, authenticate: OpenNeuron) {
-      return start(candidate, authenticate);
+      return start(candidate, authenticate, true);
     },
     stop() { stopped = true; for (const slot of allSlots()) retire(slot, false); candidates.clear(); inboundPromotionRetry.clear(); },
     snapshot() { return { limit, stopped, known: candidates.size, connections: allSlots().map(s => ({

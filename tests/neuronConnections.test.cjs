@@ -14,6 +14,31 @@ test('local wake bypasses failed-dial backoff once without duplicating active sl
 });
 const account = n => 'axonic:1:' + n.toString(16).padStart(64, '0');
 const drain = () => new Promise(r => setImmediate(r));
+test('an authenticated inbound retry can reconnect a seed during outbound backoff',async()=>{
+ const f=fixture(1);
+ const seed=f.candidate(1,'internet');
+ f.pool.offer(seed);f.pool.tick();f.opens[0].resolve(null);await drain();
+ assert.equal(f.pool.snapshot().retrying,1);
+ f.pool.tick();assert.equal(f.opens.length,1);
+ const incoming={...seed,endpoint:'accepted:websocket'};
+ assert.equal(f.pool.accept(incoming,f.open),true);
+ assert.equal(f.pool.accept(incoming,f.open),false);
+ f.finish(1);await drain();
+ assert.deepEqual(f.pool.snapshot().connections.map(row=>row.state),['connected']);
+ assert.equal(f.pool.snapshot().retrying,0);
+ f.pool.stop();
+});
+test('an unauthenticated inbound retry cannot extend the seed dial backoff',async()=>{
+ const f=fixture(1);
+ const seed=f.candidate(1,'internet');
+ f.pool.offer(seed);f.pool.tick();f.opens[0].resolve(null);await drain();
+ assert.equal(f.pool.accept({...seed,endpoint:'accepted:websocket'},f.open),true);
+ f.finish(1,99);await drain();
+ assert.deepEqual(f.pool.snapshot().connections,[]);
+ f.advance(1000);f.pool.tick();
+ assert.equal(f.opens.length,3);
+ f.pool.stop();f.opens[2].resolve(null);await drain();
+});
 test('a recovery wake clears dial backoff for its custodian only',async()=>{
  const f=fixture(2);
  f.pool.offer(f.candidate(1));f.pool.offer(f.candidate(2));f.pool.tick();

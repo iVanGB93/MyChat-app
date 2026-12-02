@@ -1,6 +1,34 @@
 const test=require('node:test'),assert=require('node:assert/strict');const {load}=require('./helpers/attachment.cjs');const {createTrialCredits,trialReference}=load('trialCredits');
 function fixture(){let rows=new Map(),fail=false;const store={async transaction(work){const next=new Map(structuredClone([...rows]));const result=work({get:k=>next.get(k),put:(k,v)=>{if(k!=='balance'&&k!=='metrics'&&next.has(k))throw Error('immutable');next.set(k,structuredClone(v));}});if(fail)throw Error('disk');rows=next;return result;}};return {store,rows:()=>rows,fail:v=>fail=v};}
 const event=(kind='relay-receipt',n=1)=>({kind,reference:trialReference('sender',String(n),'recipient')});
+test('media debits are per block and separate from the message debit, including refill and replay',async()=>{
+ const f=fixture(),ledger=createTrialCredits(f.store);
+ for(let i=0;i<99;i++)await ledger.observe(event('relay-use',i));
+ const media={...event('media-relay-use',98),blocks:3};
+ f.fail(true);assert.equal(await ledger.observe(media),false);
+ assert.equal(f.rows().get('balance').balance,1);
+ f.fail(false);
+ await Promise.all([ledger.observe(media),ledger.observe(media)]);
+ const reopened=createTrialCredits(f.store);await reopened.observe(media);
+ assert.equal(reopened.snapshot().balance,48);
+ assert.equal(reopened.snapshot().spent,102);
+ assert.equal(reopened.snapshot().topUps,50);
+ assert.equal(reopened.snapshot().metrics.mediaRelayDebits,3);
+ assert.equal(reopened.snapshot().metrics.zeroBalanceEvents,1);
+ assert.equal(await reopened.observe(event('media-relay-use')),false);
+});
+test('media earns one credit per block with one atomic receipt, including when replayed against an older ledger',async()=>{
+ const f=fixture(),ledger=createTrialCredits(f.store),old=event('media-receipt',1),current=event('media-receipt',2);
+ await ledger.observe(old);
+ await Promise.all([ledger.observe({...old,blocks:3}),ledger.observe({...current,blocks:3}),ledger.observe({...current,blocks:3})]);
+ assert.equal(ledger.snapshot().earned,4);
+ assert.equal(ledger.snapshot().balance,104);
+ assert.equal(f.rows().get('media-receipt:'+current.reference).amount,3);
+ assert.equal(await ledger.observe({...event('relay-receipt'),blocks:2}),false);
+ assert.equal(await ledger.observe({...event('media-receipt',3),blocks:0.5}),false);
+ const reopened=createTrialCredits(f.store);await reopened.observe({...current,blocks:3});
+ assert.equal(reopened.snapshot().balance,104);
+});
 test('allowance and observations survive reopening; duplicates and concurrent retries settle once',async()=>{const f=fixture(),a=createTrialCredits(f.store);await a.load();await Promise.all(Array.from({length:20},()=>a.observe(event())));assert.equal(a.snapshot().balance,101);const b=createTrialCredits(f.store);await b.load();await b.observe(event());assert.equal(b.snapshot().balance,101);assert.equal(f.rows().size,3);await b.observe(event('relay-use'));assert.equal(b.snapshot().balance,100);assert.equal(b.snapshot().earned,1);assert.equal(b.snapshot().spent,1);});
 test('automatic refills settle once at zero, including after a failed transaction or duplicate debit',async()=>{const f=fixture(),a=createTrialCredits(f.store);await a.load();for(let i=0;i<99;i++)await a.observe(event('relay-use',i));const debit=event('relay-use',99);f.fail(true);assert.equal(await a.observe(debit),false);assert.equal(f.rows().get('balance').balance,1);f.fail(false);await Promise.all([a.observe(debit),a.observe(debit)]);assert.equal(a.snapshot().balance,50);assert.equal(a.snapshot().spent,100);assert.equal(a.snapshot().earned,0);assert.equal(a.snapshot().topUps,50);const b=createTrialCredits(f.store);await b.load();await b.observe(debit);assert.equal(b.snapshot().topUps,50);for(let i=100;i<150;i++)await b.observe(event('relay-use',i));assert.equal(b.snapshot().balance,50);assert.equal(b.snapshot().spent,150);assert.equal(b.snapshot().topUps,100);assert.equal(b.snapshot().serviceRestricted,false);});
 test('rollback and corrupted balance fail accounting without clearing or granting new credits',async()=>{const f=fixture(),a=createTrialCredits(f.store);await a.load();f.fail(true);assert.equal(await a.observe(event()),false);assert.equal(f.rows().size,2);f.fail(false);await a.observe(event());assert.equal(a.snapshot().balance,101);f.rows().delete('balance');const b=createTrialCredits(f.store);assert.equal(await b.load(),false);assert.equal(b.snapshot().status,'unavailable');assert.equal(f.rows().size,2);});
@@ -20,7 +48,7 @@ test('route and refill counts persist without charging for a direct delivery or 
  await a.addTrialCredits(event().reference);
  const b=createTrialCredits(f.store);await b.load();
  assert.equal(b.snapshot().balance,100);assert.equal(b.snapshot().spent,100);
- assert.deepEqual(b.snapshot().metrics,{privateRelayDebits:1,groupRelayDebits:98,directDeliveries:1,zeroBalanceEvents:1,automaticRefills:1,manualRefills:1,unclassifiedRelayDebits:1,unclassifiedRefills:0,writeFailures:0,recoveredWrites:0,pendingRetries:0,droppedRetries:0});
+ assert.deepEqual(b.snapshot().metrics,{privateRelayDebits:1,groupRelayDebits:98,mediaRelayDebits:0,directDeliveries:1,zeroBalanceEvents:1,automaticRefills:1,manualRefills:1,unclassifiedRelayDebits:1,unclassifiedRefills:0,writeFailures:0,recoveredWrites:0,pendingRetries:0,droppedRetries:0});
 });
 
 test('failed verified observations retry on the next successful ledger event and settle once',async()=>{

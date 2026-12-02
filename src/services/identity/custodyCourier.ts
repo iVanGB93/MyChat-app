@@ -4,6 +4,7 @@ import type { IdentityRecordStore } from './identityAdmission.ts';
 import type { IdentityRecord } from './identityProtocol.ts';
 import type { TestRow } from './custodyCourierTypes.ts';
 import {createRelayPollSchedule} from './relayPollSchedule.ts';
+import {verifyRelayCustodyStamp} from './relayCreditProof.ts';
 interface TestMessageStore { list(owner: string): Promise<TestRow[]>; update(row: TestRow, delivered: boolean, next: number, current: () => boolean): Promise<void>; }
 // Longer than the outbox's maximum retry interval (60s), so a failed
 // first-choice peer cannot become eligible again before fallback runs.
@@ -17,7 +18,7 @@ export function createCustodyCourier(d: {
   eventDriven?(peer:string):boolean;
   receiptAccepted?(sender:string,id:string):void;
   /** Normal-chat adapter must durably apply the verified receipt before relay consumption. */
-  held?(envelope:CustodyEnvelope,relay:string):Promise<void>;
+  held?(envelope:CustodyEnvelope,relay:string,verified?:boolean):Promise<void>;
   confirmReceipt?(receipt: CustodyReceipt, current: () => boolean, relay:string): Promise<boolean>;
   request(relay: string, raw: string): Promise<string | null>;
   seal(record: IdentityRecord, device: string, id: string, text: string): Promise<CustodyEnvelope>;
@@ -74,12 +75,15 @@ export function createCustodyCourier(d: {
         if(!l.current())return;
         // A connected socket can still time out or fail to service custody.
         // Back off that peer so it cannot starve the next available custodian.
-        let response: { status?: string; retryAfterMs?: number } | null = null;
+        let response: { status?: string; retryAfterMs?: number; stamp?:unknown } | null = null;
         try { response = await request(relay, { operation: 'deposit', packet: saved.envelope }); }
         catch { /* Treat transport failure like an unanswered request. */ }
         if (l.current() && response?.status === 'held') {
           await d.own.held(l.owner!, id, relay, l.current);
-          if(l.current())await d.held?.(saved.envelope,relay);
+          const envelope=saved.envelope;
+          const verified=response.stamp!==undefined&&await verifyRelayCustodyStamp(response.stamp,
+            {...envelope,digest:custodyDigest(envelope)},relay,d.records,d.now());
+          if(l.current())await d.held?.(envelope,relay,verified);
           return l.current();
         }
         if(response?.status==='completed')return;

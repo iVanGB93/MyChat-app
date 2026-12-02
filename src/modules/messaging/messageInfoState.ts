@@ -15,7 +15,8 @@ export function messageInfoRoutes(m:RootChatMessage,context?:{owner:string;name(
     e.partial?'Partial observation; earlier sources may be unknown.':'',
     'Observed '+new Date(e.at).toLocaleString()+'. Network/TURN hops are not recorded.'
    ].filter(Boolean).join('\n')})).concat([
-    {label:'Confirmed message storage handoffs',relays:m.messageStorageRelays},
+    {label:'Relay-signed message storage',relays:m.signedMessageRelay&&m.messageStorageRelays?.includes(m.signedMessageRelay)?[m.signedMessageRelay]:undefined},
+    {label:'Confirmed message storage handoffs',relays:m.messageStorageRelays?.filter(relay=>relay!==m.signedMessageRelay)},
     ...(m.attachment?[{label:'Confirmed attachment storage handoffs',relays:m.attachmentStorageRelays}]:[]),
    ].filter(row=>row.relays?.length).map(row=>({label:row.label,value:row.relays!.map(relay=>`${from} → ${name(relay,'Relay')}`).join('\n')+'\nStorage acceptance is not proof of the final delivery path.'})));
 }

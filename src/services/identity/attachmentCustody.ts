@@ -11,6 +11,7 @@ import type {IdentityRecordStore} from './identityAdmission.ts';
 import type {IdentityPeer} from './identityClient.ts';
 import {ATTACHMENT_STREAM_FRAME_BYTES,isAttachmentUploadBatch,unpackAttachmentBatch,packAttachmentBatch,validAttachmentRange} from './attachmentBatch.ts';
 import type {AttachmentEncoding} from './attachmentEncoding.ts';
+import {isSingleCustodianRoute} from './deliveryEvidence.ts';
 // Counts bound metadata work, not ordinary sharing. Byte reservations remain
 // the primary storage budget; group recipients share one content reservation.
 export const ATTACHMENT_CUSTODY_LIMITS={records:4096,contents:1024,senderContents:256} as const;
@@ -133,8 +134,15 @@ export function createAttachmentCustody(d:{owner:string;store:AttachmentStore;re
    if(request.operation==='receipt'&&to&&verifyAttachmentReceipt(request.receipt,m,record,d.now())){
     // Recipient receipt authorizes deletion even if it obtained some chunks from another neuron.
     const {version,id,digest,recipient,device,expires,signature,route,routeSignature}=request.receipt as AttachmentReceipt;
-    credit={kind:'media-receipt',reference:trialReference(m.sender,m.id,m.recipient)};if(!row.receipt)delta.attachmentReceipts=1;
-    row.receipt={version,id,digest,recipient,device,expires,signature,...(route?{route:{sources:[...route.sources],partial:route.partial},routeSignature}:{})};await tx.save(row);
+    if(!row.receipt){
+     delta.attachmentReceipts=1;
+     row.receipt={version,id,digest,recipient,device,expires,signature,...(route?{route:{sources:[...route.sources],partial:route.partial},routeSignature}:{})};
+     await tx.save(row);
+    }
+    const blocks=Math.ceil(m.bytes/attachmentBlockBytes(m));
+    // Keep the first receipt's attribution on replay, including after ciphertext cleanup.
+    if(row.received===blocks&&isSingleCustodianRoute(row.receipt.route,d.owner))
+     credit={kind:'media-receipt',reference:trialReference(m.sender,m.id,m.recipient),blocks};
     if(!shared||contentRows().filter(r=>r.receipt).length===shared.count)await tx.eraseChunks(content);
     return reply({status:'completed'});
    }

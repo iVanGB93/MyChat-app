@@ -7,6 +7,7 @@ import {loadImportedStickers} from '../imported-stickers';
 import {IMPORTED_STICKER_CONTENT} from '../sticker-file-format';
 import {attachmentWorkDelay,createAttachmentReconcileGate} from './attachmentSchedule';
 import {attachmentCanAdvance,attachmentRouteSnapshot} from './attachmentRouteSelection';
+import {mobileTrialCredits} from './mobileTrialCredits';
 import {createRootAttachmentStreams,type AttachmentStreams} from './rootAttachmentStreams';
 import type {AttachmentRequests} from './attachmentConnections';
 import {ownChatRevision,subscribeOwnChatWrites} from '../../modules/storage/chatStore';
@@ -115,6 +116,7 @@ record:async account=>timing.measure('jobIdentity',async()=>account===owner()?lo
 allowed:peer=>accepted.has(peer),
 allowedJob:job=>allowedJob(job),
 signReceipt:async (manifest,route)=>timing.measure('receipt',async()=>localAccount.signAttachmentReceipt(manifest,route)),
+trial:(account,event)=>{void mobileTrialCredits(account).observe(event);},
 firstRelayBlock:(job,relay)=>{if(__DEV__)console.info('[Axonic first verified relay block]',{bytes:job.descriptor.manifest.bytes,relay});},
 stored:async(job,current,relay)=>{
  if(!current())return;

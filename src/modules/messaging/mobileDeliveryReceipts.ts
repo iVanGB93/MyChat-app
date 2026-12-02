@@ -11,13 +11,13 @@ function observeRelayUse(envelope: CustodyEnvelope, chat: 'private' | 'group') {
   });
 }
 
-export async function recordMessageCustody(envelope: CustodyEnvelope, relay: string, chat: 'private' | 'group') {
-  await localRootChat().networkStored(envelope.recipient,envelope.id,envelope.expires,false,relay);
+export async function recordMessageCustody(envelope: CustodyEnvelope, relay: string, chat: 'private' | 'group', verified=false) {
+  await localRootChat().networkStored(envelope.recipient,envelope.id,envelope.expires,false,relay,verified);
   observeRelayUse(envelope,chat);
 }
 
-export async function recordGroupCustody(envelopes: CustodyEnvelope[], relay: string) {
-  await localRootChat().networkStoredGroup(envelopes,relay);
+export async function recordGroupCustody(envelopes: CustodyEnvelope[], relay: string, verified?:ReadonlySet<string>) {
+  await localRootChat().networkStoredGroup(envelopes,relay,verified);
   for (const envelope of envelopes) observeRelayUse(envelope,'group');
 }
 
