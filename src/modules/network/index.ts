@@ -12,8 +12,8 @@ export {subscribeLocalNetworkChanges} from '../../composition/neuronRuntime';
 export {localBluetoothAxon} from '../../composition/neuronRuntime';
 
 export {subscribeRelayChanges} from '../../composition/neuronRuntime';
-export {bootstrapEndpoint, defaultBootstrapEndpoint, loadBootstrapEndpoint, parseBootstrapEndpoint,
-  saveBootstrapEndpoint, testBootstrapEndpoint, additionalNeuron, saveAdditionalNeuron,
+export {bootstrapEndpoint, manualBootstrapPeer, peerDirectoryUrl, loadBootstrapEndpoint, parseBootstrapEndpoint,
+  saveBootstrapEndpoint, testBootstrapEndpoint, restoreAutomaticBootstrap, subscribeBootstrapChanges, additionalNeuron, saveAdditionalNeuron,
   removeAdditionalNeuron} from '../../services/identity/bootstrapSettings';
 
 export {relayPacketDetails,relayCategories,relayPacketCategory,type RelayCategory,type RelayInventory} from '../../services/identity/relayInventory';

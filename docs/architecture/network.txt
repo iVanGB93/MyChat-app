@@ -25,6 +25,16 @@ Contracts today
   A connected peer is not proof of delivery; LAN/internet is not a read receipt.
   Every late result must respect owner/session invalidation and shutdown.
 
+  Foreground bootstrap refreshes the HTTPS catalog at axonic.qbared.com on
+  resume. publicPeerDirectory.ts verifies the pinned signature and validates
+  routes. bootstrapSettings.ts keeps the last signed revision across restarts
+  and supplies verified candidates to the existing pool. Local settings load
+  independently of the request. The manual bootstrap peer takes first priority.
+  Before any catalog is learned, the built-in peers provide continuity. After
+  expiry, only built-in addresses also present in the last signed list qualify
+  as fallbacks. A signed empty list withdraws automatic peers. Background wake
+  recovery continues to use its configured custodian.
+
 State authority: network runtime/pool and verified identity records. UI liveState
 is a projection. Native sockets and RTC objects stay in their adapters.
 Failures to inspect: discovery vs handshake vs connection loss vs route eligibility.

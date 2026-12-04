@@ -32,7 +32,7 @@ import {confirmMessageReceipt,recordGroupCustody,recordMessageCustody} from '../
 import {diagnosticJournal} from '../services/diagnosticJournal';
 import {relayInventory} from '../services/identity/relayInventory';
 import type {CustodyEnvelope} from '../services/identity/custodyProtocol';
-import {bootstrapPeers,loadBootstrapEndpoint,subscribeBootstrapChanges} from '../services/identity/bootstrapSettings';
+import {bootstrapPeers,loadBootstrapEndpoint,refreshBootstrapDirectory,subscribeBootstrapChanges} from '../services/identity/bootstrapSettings';
 import {loadRecoverySettings} from '../services/recoverySettings';
 import {createGroupCustodyCourier} from '../services/identity/groupCustodyCourier';
 import type {IdentityPeer} from '../services/identity/identityClient';
@@ -432,7 +432,10 @@ export function startLocalAccountNetwork(recovery?:{custodian?:string}){
  scope.peers=recoveryRoutes(leases);
  const shared=sharedNetwork??={leases,scope,runtime:createLocalAccountNetwork(()=>scope.peers)};
  if(existing)shared.runtime.refreshRoutes();
- return {...shared.runtime,stop(){
+ return {...shared.runtime,resume(){
+  if(!recovery&&AppState.currentState==='active')void refreshBootstrapDirectory();
+  shared.runtime.resume();
+ },stop(){
   if(!leases.delete(lease))return;
   if(leases.size){scope.peers=recoveryRoutes(leases);shared.runtime.refreshRoutes();return;}
   if(sharedNetwork===shared)sharedNetwork=null;

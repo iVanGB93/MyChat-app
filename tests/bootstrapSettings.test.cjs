@@ -14,13 +14,14 @@ new Function('exports','require','URL',transportSource)(transport,()=>({
   openNativeWire:(_native,_context,connect)=>connect(),
 }),undefined);
 
-function fixture(value, put = async () => {}, verify = async () => {}, storedPeer = null) {
+function fixture(value, put = async () => {}, verify = async () => {}, storedPeer = null, directory = {}) {
   const exports = {};
   const deps = {
-    '@react-native-async-storage/async-storage': {default:{getItem:async key=>key.includes('additional_neuron')?storedPeer:value,setItem:put,removeItem:async()=>{}}},
-    './internetAxonTransport': {...transport,FIRST_NEURON:first,SECOND_NEURON:second},
+    '@react-native-async-storage/async-storage': {default:{getItem:async key=>key.includes('additional_neuron')?storedPeer:key.includes('directory')?directory.cached??null:value,setItem:put,removeItem:async()=>{}}},
+    './internetAxonTransport': {...transport,FIRST_NEURON:first,SECOND_NEURON:second,BOOTSTRAP_NEURONS:[first,second]},
     './identityPresentation': {parseIdentityCode: value=>value==='third' || value==='first' ? value : null},
     './mobileRecoveryDiscovery': {createMobileRecoveryDiscovery: peer=>({verifyConnection:()=>verify(peer),stop(){}})},
+    './publicPeerDirectory': {verifyPeerDirectory:JSON.parse, fetchPeerDirectory:directory.fetch},
   };
   new Function('exports','require',source)(exports,id=>deps[id]);
   return exports;
@@ -35,6 +36,38 @@ test('bootstrap parser accepts HTTPS-compatible hostnames without ambiguous URL 
     'wss://new.example/a/../v2/axon','wss://127.1/v2/axon','wss://-host.example/v2/axon']) {
     assert.equal(parse(address),null,address);
   }
+});
+
+test('directory reads are non-blocking, coalesced and persisted, with manual peers taking precedence', async () => {
+  const third = {account:'third',endpoint:'wss://third.example/v2/axon'};
+  const catalog = {revision:2,expiresAt:Date.now()+60_000,payload:'list-2',peers:[second,first]};
+  let finish, requests = 0;
+  const response = new Promise(resolve => { finish = resolve; });
+  const writes = [];
+  const settings = fixture(null, async (...write) => { writes.push(write); }, undefined, null,
+    {fetch:() => { requests++; return response; }});
+  const refresh = settings.refreshBootstrapDirectory();
+  assert.equal(settings.refreshBootstrapDirectory(),refresh);
+  await settings.loadBootstrapEndpoint();
+  assert.equal(settings.bootstrapEndpoint(),first.endpoint);
+  await settings.saveBootstrapEndpoint(third.endpoint,third.account);
+  finish(JSON.stringify(catalog));
+  await refresh;
+  assert.equal(requests,1);
+  assert.deepEqual(settings.bootstrapPeers(),[{...third,preferredBootstrap:true},second,first]);
+  assert.equal(writes.find(([key])=>key.includes('directory'))[1],JSON.stringify(catalog));
+  await settings.restoreAutomaticBootstrap();
+  assert.equal(settings.bootstrapEndpoint(),second.endpoint);
+});
+
+test('an expired signed withdrawal prevents fallback and rejects an older revision after reopening', async () => {
+  const cached = JSON.stringify({revision:3,expiresAt:Date.now()-1,payload:'withdrawal',peers:[]});
+  const older = JSON.stringify({revision:2,expiresAt:Date.now()+60_000,payload:'older',peers:[first]});
+  const writes = [];
+  const settings = fixture(null, async (...write)=>{writes.push(write);}, undefined, null, {cached,fetch:async()=>older});
+  await settings.refreshBootstrapDirectory();
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(settings.bootstrapPeers(),[]);
 });
 
 test('a numeric-IP neuron is verified before being saved, with default peers retained', async () => {
