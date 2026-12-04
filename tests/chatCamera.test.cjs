@@ -17,6 +17,7 @@ function setup(mode='picture',recentRootPhotos=()=>undefined){
   Animated:{Value:class{setValue(){}},createAnimatedComponent:component=>component,timing:()=>({start(){},stop(){}})},
  };
  const modules={
+  '../../modules/ui/mediaPicker':{},
   react:React,'react-native':rn,'expo-camera':{CameraView:'camera'},'expo-image-picker':{},'expo-image':{},
   'expo-file-system':{Paths:{cache:{uri:'file:///cache/'}},File:class{constructor(uri){this.uri=uri;}size=1024;exists=true;delete(){deleted.push(this.uri);}}},
   'react-native-svg':{Rect:'rect'},'@expo/vector-icons':{Ionicons:'icon'},

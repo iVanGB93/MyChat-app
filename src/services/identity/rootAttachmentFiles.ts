@@ -267,7 +267,8 @@ async function buildRootThumbnail(content:File,mime:string,current:()=>boolean){
   const {manipulateAsync,SaveFormat}=await import('expo-image-manipulator');
   let aspect=1;
   const maxBase64Bytes=4*Math.ceil(ATTACHMENT_PREVIEW_MAX_BYTES/3);
-  for(const [width,compress] of [[288,.69],[232,.63],[168,.57],[104,.50]]){
+  // Spend the existing wire budget on detail before reducing the dimensions.
+  for(const [width,compress] of [[352,.60],[288,.56],[232,.56],[168,.57],[104,.50]]){
    if(!current())return null;
    const target=Math.max(1,Math.min(width,Math.floor(480*aspect)));
    const result=await manipulateAsync(uri,[{resize:{width:target}}],{compress,format:SaveFormat.JPEG,base64:true});
@@ -369,23 +370,30 @@ async function hashContent(file:File|SharedMediaFile,bytes:number,current:()=>bo
  }}finally{handle.close();}
  check(current);return bytesToHex(hash.digest());
 }
-const blockReads=new Map<string,Promise<import('./attachmentProtocol').AttachmentChunk[]>>();
+const sourceHashes=new Map<string,Promise<string[]>>();
+type BlockRead={promise:Promise<import('./attachmentProtocol').AttachmentChunk[]>;needed:boolean};
+const blockReads=new Map<string,BlockRead>();
 export async function readRootAttachmentChunk(job:AttachmentJob,index:number){
  return (await readRootAttachmentChunks(job,index,1))[0];
 }
 /** Relay-only materialization. Signed blocks are cached byte-for-byte; a direct
  * stream only opens content and never calls this function. Coalesce sibling
  * group grants so a single payload/index has one encryption operation at a time. */
-export async function readRootAttachmentChunks(job:AttachmentJob,index:number,count:number){
+export async function readRootAttachmentChunks(job:AttachmentJob,index:number,count:number,continueRead?:()=>boolean){
  const manifest=job.descriptor.manifest;
  if(!validAttachmentRange(manifest,index,count)||manifest.sender!==job.owner)throw Error('Invalid attachment read range');
  const directory=payloadFolder(job.owner,job.digest),cacheKey=directory.uri+':'+index;
- const existing=blockReads.get(cacheKey);if(existing)return existing;
- const task=materialize();blockReads.set(cacheKey,task);
- try{return await task;}finally{if(blockReads.get(cacheKey)===task)blockReads.delete(cacheKey);}
+ const existing=blockReads.get(cacheKey);
+ if(existing){existing.needed=true;return existing.promise;}
+ const read:BlockRead={needed:!continueRead,promise:Promise.resolve().then(materialize)};
+ blockReads.set(cacheKey,read);
+ try{return await read.promise;}finally{if(blockReads.get(cacheKey)===read)blockReads.delete(cacheKey);}
+ function checkNeeded(){
+  if(!read.needed&&continueRead?.()===false)throw Error('Attachment stream took over');
+ }
  async function materialize(){
   const current=()=>localAccount.status().account===job.owner&&localAccount.status().state==='unlocked';
-  check(current);
+  check(current);checkNeeded();
   const cipher=new File(directory,index+'.block'),proof=new File(directory,index+'.proof');
   if(cipher.exists&&proof.exists){
    const bytes=cipher.open();let ciphertext:Uint8Array;
@@ -399,6 +407,7 @@ export async function readRootAttachmentChunks(job:AttachmentJob,index:number,co
   const content=rootAttachmentFile(job.owner,job.digest);
   // One lazy checksum pass records local plaintext block hashes. Subsequent
   // blocks verify only their own bytes, not the entire file on every read.
+  if(attachmentChecksumCommitment(job.descriptor.checksum,job.descriptor.key)!==manifest.checksum)throw Error('Attachment source changed');
   const sourceProof=new File(directory,'relay-source.json');let blocks:string[];
   if(sourceProof.exists){
    const saved=JSON.parse(sourceProof.textSync());blocks=saved.blocks;
@@ -406,10 +415,22 @@ export async function readRootAttachmentChunks(job:AttachmentJob,index:number,co
     ||!Array.isArray(blocks)||blocks.length!==Math.ceil(manifest.bytes/attachmentBlockBytes(manifest))
     ||blocks.some(v=>typeof v!=='string'||!/^[a-f0-9]{64}$/.test(v)))throw Error('Attachment source commitment changed');
   }else{
-   blocks=[];const checksum=await hashContent(content,manifest.bytes,current,blocks);
-   check(current);if(checksum!==job.descriptor.checksum||attachmentChecksumCommitment(checksum,job.descriptor.key)!==manifest.checksum)throw Error('Attachment source changed');
-   sourceProof.write(JSON.stringify({checksum,blocks}));
+   const proofKey=sourceProof.uri+':'+job.descriptor.checksum;
+   let hashing=sourceHashes.get(proofKey);
+   if(!hashing){
+    hashing=(async()=>{
+     const hashes:string[]=[];
+     const checksum=await hashContent(content,manifest.bytes,current,hashes);
+     check(current);
+     if(checksum!==job.descriptor.checksum)throw Error('Attachment source changed');
+     sourceProof.write(JSON.stringify({checksum,blocks:hashes}));
+     return hashes;
+    })().finally(()=>sourceHashes.delete(proofKey));
+    sourceHashes.set(proofKey,hashing);
+   }
+   blocks=await hashing;
   }
+  check(current);checkNeeded();
   if(!content.exists||content.size!==manifest.bytes)throw Error('Attachment source changed');
   const key=hexToBytes(job.descriptor.key);let signer:Uint8Array|undefined,handle:ReturnType<File['open']>|ReturnType<SharedMediaFile['open']>|undefined;
   let plain:Uint8Array|undefined,encrypted:Uint8Array|undefined;
@@ -417,6 +438,7 @@ export async function readRootAttachmentChunks(job:AttachmentJob,index:number,co
    signer=hexToBytes(new File(directory,'relay-signing-key').textSync());handle=content.open();
    const block=attachmentBlockBytes(manifest);handle.offset=index*block;const length=Math.min(block,manifest.bytes-index*block);
    plain=handle.readBytes(length);if(plain.length!==length)throw Error('Attachment source changed');
+   checkNeeded();
    if(Native?.attachmentEncryptBlock){
     encrypted=await Native.attachmentEncryptBlock(plain,job.descriptor.key,blocks[index],attachmentChunkAAD(manifest,index));
     check(current);if(!(encrypted instanceof Uint8Array)||encrypted.length!==length+16)throw Error('Invalid native ciphertext');
@@ -424,6 +446,7 @@ export async function readRootAttachmentChunks(job:AttachmentJob,index:number,co
     if(bytesToHex(sha256(plain))!==blocks[index])throw Error('Attachment source changed');
     encrypted=encryptAttachmentChunkBytes(manifest,index,plain,key);
    }
+   checkNeeded();
    const chunk=signAttachmentBlock(manifest,index,bytesToHex(encrypted),signer,hashLeaf);
    check(current);cipher.write(encrypted);proof.write(chunk.proof[0]);return [chunk];
   }finally{handle?.close();key.fill(0);signer?.fill(0);plain?.fill(0);encrypted?.fill(0);}

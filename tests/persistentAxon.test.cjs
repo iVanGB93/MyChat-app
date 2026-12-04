@@ -900,13 +900,13 @@ for(const cancel of [false,true])test(`RTC relay bounds concurrent identity read
 });
 
 const { createRtcAxonTransport, validAxonSdp } = load('rtcAxonTransport');
-test('RTC stream is pinned to authenticated device and closes independently of chat',async t=>{
+for(const wide of [false,true])test(`RTC ${wide?32:16} KiB stream is pinned to the authenticated device and closes independently of chat`,async t=>{
  const {PC}=rtcFixture(),ids=[identity(),identity()].sort((a,b)=>a.record.account.localeCompare(b.record.account));
  const transports=[],sessions=[],pcs=[];let receivedLane,observed;
  const attach=(i,wire)=>{sessions[i]=createPersistentAxon({...ids[i],store:store(),instance:random(32),random:async n=>random(n),now:()=>now,current:()=>true,
   expectedAccount:ids[1-i].record.account,wire,onAttachment:async()=>null,onClosed(){}});};
  for(let i=0;i<2;i++)transports[i]=createRtcAxonTransport({account:()=>ids[i].record.account,now:()=>now,random:async()=>Buffer.from(random(32)).toString('hex'),
-  authenticated:()=>{},streamCredit:async()=>true,createConnection:()=>pcs[i]=new PC(),
+  authenticated:()=>{},streamCredit:async()=>true,wideAttachmentFrames:wide,createConnection:()=>pcs[i]=new PC(),
   sign:(target,session,kind,sdp)=>JSON.stringify({target,session,kind,sdp,device:ids[i].record.devices[0].id,record:ids[i].record,expiresAt:now+30000}),
   send:(_via,raw)=>{queueMicrotask(()=>transports[1-i].receive(JSON.parse(raw),'relay'));return true;},accept:(_candidate,wire)=>{attach(i,wire);return true;}});
  t.after(()=>transports.forEach(x=>x.stop()));
@@ -915,7 +915,8 @@ test('RTC stream is pinned to authenticated device and closes independently of c
  await settle(()=>sessions.length===2);await Promise.all(sessions.map(s=>s.ready));
  assert.equal(transports[0].canStream(ids[1].record.account,'wrong-device'),false);
  transports[1].listenStreams((account,device,lane)=>{assert.equal(account,ids[0].record.account);assert.equal(device,ids[0].record.devices[0].id);receivedLane=lane;lane.listen(data=>observed=data,()=>{});return true;});
- const lane=transports[0].openStream(ids[1].record.account,ids[1].record.devices[0].id);lane.listen(()=>{},()=>{});await lane.ready();
+ const lane=transports[0].openStream(ids[1].record.account,ids[1].record.devices[0].id,wide);lane.listen(()=>{},()=>{});await lane.ready();
+ assert.equal(lane.frameBytes,wide?32768:16384);assert.equal(receivedLane.frameBytes,lane.frameBytes);
  assert.equal(transports[0].canStream(ids[1].record.account,ids[1].record.devices[0].id),false,'one lane per RTC peer');
  lane.send(new Uint8Array([1,2,3]));await settle(()=>observed);assert.deepEqual(observed,new Uint8Array([1,2,3]));
  lane.close();assert.equal(receivedLane.live(),false);assert(sessions.every(s=>s.snapshot().state==='connected'));
@@ -970,7 +971,7 @@ function rtcFixture() {
     id=++sequence;localDescription=null;iceGatheringState='complete';connectionState='new';
     constructor(){super();pcs.set(this.id,this);}
     createDataChannel(label='axonic-identity-v1'){
-      if(label==='axonic-stream-v1'&&this.other){const local=new Channel(),remote=new Channel();local.label=remote.label=label;local.protocol=remote.protocol=label;
+      if((label==='axonic-stream-v1'||label==='axonic-stream-v2')&&this.other){const local=new Channel(),remote=new Channel();local.label=remote.label=label;local.protocol=label;remote.protocol='';
        local.other=remote;remote.other=local;queueMicrotask(()=>{local.readyState=remote.readyState='open';this.other.emit('datachannel',{channel:remote});local.emit('open');remote.emit('open');});return local;}
       this.channel=new Channel();return this.channel;}
     async createOffer(options){this.offerOptions=options;return {type:'offer',sdp:sdp(this.id)};}

@@ -2,9 +2,9 @@ import { hexToBytes } from '@noble/hashes/utils.js';
 import type { NativeAxonTransport } from './nativeAxonTransport';
 import Native from '../../../modules/axonic-nearby';
 import { createRecoveryLookupSession } from './recoveryLookupSession';
-import { createInternetAxonConnector, FIRST_NEURON } from './internetAxonTransport';
+import { createInternetAxonConnector, FIRST_NEURON, type InternetAxonPeer } from './internetAxonTransport';
 import { createMobileIdentityRecordStore } from './identityRecordStore';
-export function createMobileRecoveryDiscovery(peer:{account:string; endpoint:string}=FIRST_NEURON) {
+export function createMobileRecoveryDiscovery(peer:InternetAxonPeer=FIRST_NEURON) {
   if (!Native?.axonWssConnect || !Native?.identityRandomBytes) throw Error('Recovery transport unavailable in this build');
   const native = Native as NativeAxonTransport & { axonWssConnect(host: string, account: string): Promise<string>; identityRandomBytes(size: number): Promise<string> };
   return createRecoveryLookupSession({ now: Date.now, peer: peer.account,

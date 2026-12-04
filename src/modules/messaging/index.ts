@@ -35,7 +35,7 @@ export {mobileDeliveryDiagnostics,clearDeliveryCapture} from '../../services/mob
 export {peerRecording,notifyPeerRecording,peerTyping,notifyPeerTyping} from '../../composition/neuronRuntime';
 
 export {groupMessageInfo} from './groupMessageInfo';
-export {messageInfoDescription,messageInfoTimeline,messageInfoRoutes} from './messageInfoState';
+export {messageInfoDescription,messageInfoTimeline,messageInfoRoutes,messageRouteSummary} from './messageInfoState';
 
 export {updateSharedProfileAvatar,removeSharedProfileAvatar} from './profile';
 

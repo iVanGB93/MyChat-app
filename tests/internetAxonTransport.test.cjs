@@ -11,6 +11,22 @@ test('internet connector limits destinations and passes local identity to native
  for(const change of [{endpoint:'ws://143.198.121.2/v2/axon'},{endpoint:FIRST_NEURON.endpoint+'?url=evil'},{account:own},{route:'lan'}]) await assert.rejects(dial({...candidate,...change},context));
  assert.equal(calls,0);const wire=await dial(candidate,context);assert.equal(calls,1);assert.equal(wire.bulkAttachments,false);wire.close();
 });
+
+test('private CA is used only for the exact configured Axon identity and endpoint', async()=>{
+ const lanPeer={account:'axonic:1:'+'de'.repeat(32),endpoint:'wss://10.0.0.195/v2/axon',certificate:'private CA'};
+ const local={...candidate,...lanPeer};
+ const calls=[];
+ const native={axonWssConnect:async(host)=>{calls.push([host]);return 'public';},axonClose(){}};
+ const context={signal:new AbortController().signal,onClosed(){}};
+ const peers=()=>[...BOOTSTRAP_NEURONS,lanPeer];
+ await assert.rejects(createInternetAxonConnector(native,()=>own,peers)(local,context),/unavailable/);
+ const dial=createInternetAxonConnector({...native,axonWssConnectWithCertificate:async(...args)=>{calls.push(args);return 'private';}},()=>own,peers);
+ await assert.rejects(dial({...local,account:FIRST_NEURON.account},context));
+ await assert.rejects(dial({...local,endpoint:SECOND_NEURON.endpoint},context));
+ (await dial(local,context)).close();
+ (await dial(candidate,context)).close();
+ assert.deepEqual(calls,[['10.0.0.195',own,'private CA'],['143.198.121.2']]);
+});
 test('cancellation closes late TLS connections before creating an identity session',async()=>{
  let finish,closed=0;const dial=createInternetAxonConnector({axonWssConnect:()=>new Promise(r=>finish=r),axonClose(){closed++;}},()=>own);
  const controller=new AbortController(), pending=dial(candidate,{signal:controller.signal,onClosed(){}});

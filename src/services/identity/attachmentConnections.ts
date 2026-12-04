@@ -3,6 +3,7 @@ import type {IdentityPeer} from './identityClient.ts';
 /** An already authenticated stream lane. It cannot discover peers or persist jobs.
  * The connection provider owns readiness/credit/session lifetime. */
 export interface AttachmentLane {
+ frameBytes?:16384|32768;
  live():boolean;ready():Promise<void>;send(data:string|Uint8Array):void;close():void;
  credit(value:number,authorize:boolean):Promise<void>;
  listen(message:(data:unknown)=>void,closed:()=>void):void;
@@ -12,7 +13,8 @@ export interface AttachmentStreams {
  unavailableReason?(account:string,device:string):string;
  /** Bounded authenticated upgrade hint, not proof that a route is ready. */
  request?(account:string,device:string):boolean;
- open(account:string,device:string):AttachmentLane;
+ supportsWideFrames?():boolean;
+ open(account:string,device:string,wideRtc?:boolean):AttachmentLane;
  listen(handler:(account:string,device:string,lane:AttachmentLane)=>boolean):()=>void;
 }
 /** Existing authenticated WSS session; instance pins every send to that session. */

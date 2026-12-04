@@ -58,6 +58,7 @@ export function validateCustodyRows(value: unknown, limits: CustodyLimits = DEFA
  * No relay-to-relay deposits. Holding confirmation is NOT a delivery receipt.
  */
 export function createCustodyService(d: { owner: string; store: CustodyStore; records: IdentityRecordStore; now(): number; current(): boolean; stored?(packet:CustodyEnvelope):Promise<void>;
+  resolveOwnSender?(account:string):Promise<unknown>;
   receiveOwn?(packet:CustodyEnvelope,relay:string):Promise<CustodyReceipt|null>;
   changed?(peer:string):void; scoreChanged?():void;trial?(event:TrialObservation):void;stamp?:StampCustody;
   verifiedCredits?:boolean;
@@ -73,8 +74,9 @@ export function createCustodyService(d: { owner: string; store: CustodyStore; re
     // another deposit, so even an authenticated relay cannot extend the route.
     if(request.operation==='deliver'){
       const envelope=parseCustody(JSON.stringify(request.packet),d.now());
-      if(!envelope||envelope.kind!=='envelope'||envelope.recipient!==d.owner||!d.receiveOwn
-        ||!await verifyCustody(envelope,d.records,d.now())||!d.current())return JSON.stringify({status:'rejected'});
+      if(!envelope||envelope.kind!=='envelope'||envelope.recipient!==d.owner||!d.receiveOwn)return JSON.stringify({status:'rejected'});
+      await d.resolveOwnSender?.(envelope.sender);
+      if(!d.current()||!await verifyCustody(envelope,d.records,d.now())||!d.current())return JSON.stringify({status:'rejected'});
       const receipt=await d.receiveOwn(envelope,peer);
       return JSON.stringify(receipt&&d.current()?{status:'delivered',packet:receipt}:{status:'rejected'});
     }

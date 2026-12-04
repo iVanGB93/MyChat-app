@@ -2,7 +2,8 @@ import {t} from '../../localization/language';
 import React,{useEffect,useRef,useState} from 'react';
 import {ActivityIndicator,Animated,AppState,Easing,FlatList,Linking,Modal,Pressable,StyleSheet,Text,View} from 'react-native';
 import {CameraView} from 'expo-camera';
-import {launchImageLibraryAsync,type ImagePickerAsset} from 'expo-image-picker';
+import type {ImagePickerAsset} from 'expo-image-picker';
+import {pickChatCameraGallery} from '../../modules/ui/mediaPicker';
 import {Image} from 'expo-image';
 import {File,Paths} from 'expo-file-system';
 import Svg,{Rect} from 'react-native-svg';
@@ -75,7 +76,7 @@ export default function ChatCamera({onCancel,onCapture,mode='picture'}:{onCancel
  async function browse(){
   if(capturing.current||browsing.current)return;
   browsing.current=true;
-  try{const result=await launchImageLibraryAsync({mediaTypes:['images'],quality:1});if(!result.canceled&&result.assets[0])finish(result.assets[0]);}
+  try{const result=await pickChatCameraGallery();if(!result.canceled&&result.assets[0])finish(result.assets[0]);}
   catch{if(alive.current)setError(t("The selected media is unavailable"));}
   finally{browsing.current=false;}
  }

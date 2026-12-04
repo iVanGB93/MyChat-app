@@ -4,7 +4,7 @@ import MessageReactionInfo from '../../components/chat/MessageReactionInfo';
 import {localAccount} from '../../modules/identity';
 import {chatMediaPresentation} from '../../modules/storage';
 import {Chrome} from '../../theme';
-import {MessageStatusTimes} from '../../components/chat/MessageStatusTimes';
+import {MessageRouteDetails} from '../../components/chat/MessageRouteDetails';
 import {useMessageStateClock} from '../../modules/ui/useMessageStateClock';
 import {messageInfoDescription} from '../../modules/messaging';
 import {useMessageDetails} from '../../modules/ui/useChatSnapshot';
@@ -24,6 +24,6 @@ export default function MessageInfo({route}:Screen<'MessageInfo'>){
   ['From',message.direction==='outgoing'?'You':nickname(state,message.peer)],
   ['Created',new Date(message.at).toLocaleString()],
   ['Type',media?.mime||'Text'],
- ].map(([label,value])=><View key={label} style={{flexDirection:'row',alignItems:'flex-start',gap:12}}><Text style={{color:colors.textSecondary,flex:1}}>{label}</Text><Text selectable style={{color:colors.text,flex:2}}>{value}</Text></View>)}</View><Text style={{color:colors.primary,fontSize:18,fontWeight:'700'}}>{t(deliveryStatusLabel(rootMessageStatus(message,now)))}</Text><Text style={{color:colors.textSecondary}}>{t(messageInfoDescription(message,now))}</Text><MediaTransferInfo message={message} now={now}/><MessageStatusTimes message={message} now={now} owner={owner} name={peer=>nickname(state,peer)}/></>:<Text style={{color:colors.textSecondary}}>{loading?t("Loading message information…"):error||t("This message is no longer stored on this phone.")}</Text>}</ScrollView>;
+ ].map(([label,value])=><View key={label} style={{flexDirection:'row',alignItems:'flex-start',gap:12}}><Text style={{color:colors.textSecondary,flex:1}}>{label}</Text><Text selectable style={{color:colors.text,flex:2}}>{value}</Text></View>)}</View><Text style={{color:colors.primary,fontSize:18,fontWeight:'700'}}>{t(deliveryStatusLabel(rootMessageStatus(message,now)))}</Text><Text style={{color:colors.textSecondary}}>{t(messageInfoDescription(message,now))}</Text><MediaTransferInfo message={message} now={now}/><MessageRouteDetails message={message} now={now} owner={owner} name={peer=>nickname(state,peer)}/></>:<Text style={{color:colors.textSecondary}}>{loading?t("Loading message information…"):error||t("This message is no longer stored on this phone.")}</Text>}</ScrollView>;
 }
 

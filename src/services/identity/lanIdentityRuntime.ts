@@ -1,22 +1,29 @@
 import { createRtcAxonTransport } from './rtcAxonTransport';
 import { createIdentityNetwork } from './identityNetwork';
 import { createNativeAxonConnector, adoptNativeAxonWire, type NativeAxonTransport } from './nativeAxonTransport';
+import {createBluetoothAxon,isBluetoothAxon,type NativeBluetoothAxon} from './bluetoothAxonTransport';
 
-export interface NativeAxonLan extends NativeAxonTransport {
+export type LanAdvertisement = {state:'inactive'} | {
+  state:'registering'|'advertising'; host:string; port:number; service:string;
+};
+
+export interface NativeAxonLan extends NativeAxonTransport, NativeBluetoothAxon {
   axonLanEvents?():boolean;
+  axonLanAvailable?():boolean|null;
   addListener?(event:string,listener:()=>void):{remove():void};
   axonLanStart(account: string): Promise<void>;
   axonLanStop(): void;
-  axonLanSnapshot(): { active: boolean; peers: { account: string; host: string; port: number }[] };
+  axonLanSnapshot(): { active: boolean; advertisement?:LanAdvertisement; peers: { account: string; host: string; port: number }[] };
   axonAccept(): Promise<{ id: string; account: string; host: string; hello: string } | null>;
   axonClaim(id: string): void;
 }
 type Dependencies = Omit<Parameters<typeof createIdentityNetwork>[0], 'connect'> & {
   remembered?():import('./neuronConnections').NeuronCandidate[];
   recoveryPeers?(): ReadonlySet<string> | undefined;
+  bluetoothForeground?():boolean;
   onStartupPhase?(phase:'bootstrap'|'expanded'):void;
   native: NativeAxonLan;
-  rtc?: Pick<Parameters<typeof createRtcAxonTransport>[0], 'random' | 'createConnection' | 'sign' | 'authenticated' | 'wait' | 'mediaLane' | 'streamCredit'>;
+  rtc?: Pick<Parameters<typeof createRtcAxonTransport>[0], 'random' | 'createConnection' | 'sign' | 'authenticated' | 'wait' | 'mediaLane' | 'streamCredit' | 'sendAttachmentBinary' | 'wideAttachmentFrames'>;
   internet?: { ready?():boolean; connect: Parameters<typeof createIdentityNetwork>[0]['connect'];
     peers: { account: string; endpoint: string; preferredBootstrap?: boolean }[] };
 };
@@ -58,14 +65,18 @@ export function createLanIdentityRuntime(d: Dependencies) {
     clockReference: candidate=>d.internet?.peers.some(peer=>peer.account===candidate.account&&peer.endpoint===candidate.endpoint)===true,
     allowRoute: candidate=>{
       const peers=d.recoveryPeers?.();
-      if(peers)return peers.has(candidate.account)&&d.internet?.peers.some(peer=>peer.account===candidate.account&&peer.endpoint===candidate.endpoint)===true;
+      const configured=()=>d.internet?.peers.some(peer=>peer.account===candidate.account&&peer.endpoint===candidate.endpoint)===true;
+      if(peers)return peers.has(candidate.account)&&configured();
+      if(isBluetoothAxon(candidate)) return bluetoothCurrent() && bluetooth?.allows(candidate)===true;
       if(!routesReady())return false;
+      if(candidate.route==='internet'&&candidate.endpoint.startsWith('wss:')&&!configured())return false;
       if(!bootstrapOnly())return true;
       const preferred=preferredBootstrap();
       return candidate.route==='internet'&&candidate.account===preferred?.account&&candidate.endpoint===preferred.endpoint;
     },
     onSignal: (signal, via) => rtc?.receive(signal, via),
     connect: async (candidate, context) => {
+      if (isBluetoothAxon(candidate) && bluetooth) return bluetooth.connect(candidate,context);
       if (candidate.endpoint.startsWith('rtc:') && rtc) return rtc.connect(candidate, context);
       if (candidate.route === 'internet' && d.internet) return d.internet.connect(candidate, context);
       try {
@@ -78,12 +89,22 @@ export function createLanIdentityRuntime(d: Dependencies) {
         } };
       } catch (error) { deferLan(candidate.account); throw error; }
     } });
+  function bluetoothCurrent() {
+    if (disposed || d.bluetoothForeground?.()!==true || d.recoveryPeers?.()) return false;
+    const identity=d.identity.status();
+    return identity.state==='unlocked' && !identity.busy;
+  }
+  const bluetooth=createBluetoothAxon(d.native,{
+    now:d.now,current:bluetoothCurrent,offer:network.offer,accept:network.accept,changed:()=>d.onWorkChanged?.(),
+  });
   if (d.rtc) rtc = createRtcAxonTransport({ ...d.rtc, account: () => network.snapshot().account,
     now: d.now, send: network.sendSignal, accept: network.accept });
   let rtcAccount: string | null = null;
   let active: { account: string; abort: AbortController } | null = null;
+  let lanAdvertisement:LanAdvertisement|null = null;
   let starting = false, disposed = false, retryAt = 0, error: string | null = null;
   function stopLan() {
+    lanAdvertisement = null;
     const old = active; active = null; old?.abort.abort();
     try { d.native.axonLanStop(); } catch { /* Native lifecycle also closes sockets. */ }
   }
@@ -109,10 +130,15 @@ export function createLanIdentityRuntime(d: Dependencies) {
   }
   function reconcile() {
     const state = network.snapshot();
+    if (!bluetoothCurrent()) bluetooth?.stop();
     if (rtcAccount !== state.account || state.state !== 'active') { rtc?.stop();streamRequests.clear(); rtcAccount = state.account; }
     const desired = !disposed && routesReady() && !bootstrapOnly() && !d.recoveryPeers?.() && state.state === 'active' ? state.account : null;
     if (active && active.account !== desired) stopLan();
     if (!desired || active || starting || d.now() < retryAt) return state;
+    if (d.native.axonLanAvailable?.()===false) {
+      error = 'Connect to Wi-Fi to discover nearby neurons';
+      return state;
+    }
     starting = true;
     const own = { account: desired, abort: new AbortController() }; active = own;
     void d.native.axonLanStart(desired).then(() => {
@@ -127,11 +153,12 @@ export function createLanIdentityRuntime(d: Dependencies) {
   const eventDiscovery=d.native.axonLanEvents?.()===true&&!!d.native.addListener;
   const discoveryListener=eventDiscovery?d.native.addListener!('axonLanChanged',()=>d.onWorkChanged?.()):null;
   return {
+    bluetooth,
     nextDeadline:()=>disposed?Infinity:Math.min(network.nextDeadline(),startupUntil||Infinity,retryAt>d.now()?retryAt:Infinity,d.now()+(eventDiscovery?30000:5000)),
     tick() {
       if (disposed) return;
       const recoveryPeers = d.recoveryPeers?.();
-      if(!recoveryPeers&&!routesReady())return;
+      if(!recoveryPeers&&!routesReady()){network.tick();return;}
       const now=d.now(),preferred=recoveryPeers?undefined:preferredBootstrap();
       if(startupUntil===undefined&&network.snapshot().state==='active'){
         startupUntil=preferred?now+BOOTSTRAP_HEAD_START_MS:0;
@@ -163,6 +190,7 @@ export function createLanIdentityRuntime(d: Dependencies) {
       if (active && (!starting || rtc)) {
         try {
           const snapshot = d.native.axonLanSnapshot();
+          lanAdvertisement = snapshot.advertisement ?? null;
           if (snapshot.active) for (const peer of snapshot.peers) nearby.add(peer.account);
           if (!starting) {
             if (!snapshot.active) { error = 'Wi-Fi discovery stopped'; retryAt = now + 5000; stopLan(); }
@@ -191,6 +219,7 @@ export function createLanIdentityRuntime(d: Dependencies) {
             network.offer({account:peer,endpoint:'rtc:'+peer,route:'internet',expiresAt:now+30000});
         }
       }
+      bluetooth?.offerPending();
       network.tick();
     },
     setLimit: network.setLimit,
@@ -239,7 +268,8 @@ export function createLanIdentityRuntime(d: Dependencies) {
         if(!streamRequests.has(account)&&streamRequests.size>=5)return false;
         streamRequests.set(account,{device,until:d.now()+30000});d.onWorkChanged?.();return true;
       },
-      open:(account:string,device:string)=>{if(!rtc)throw Error('RTC unavailable');return rtc.openStream(account,device);},
+      supportsWideFrames:()=>d.rtc?.wideAttachmentFrames===true,
+      open:(account:string,device:string,wideRtc?:boolean)=>{if(!rtc)throw Error('RTC unavailable');return rtc.openStream(account,device,wideRtc);},
       listen:(handler:Parameters<NonNullable<typeof rtc>['listenStreams']>[0])=>rtc?.listenStreams(handler)??(()=>{})},
     supportsWssBinary:network.supportsWssBinary,sendWssBinary:network.sendWssBinary,wssStreamPeer:network.wssStreamPeer,sendWssStream:network.sendWssStream,
     subscribeTopology:network.subscribeTopology,eventCallPeers:network.eventCallPeers,
@@ -263,7 +293,8 @@ export function createLanIdentityRuntime(d: Dependencies) {
     directoryRequest: network.directoryRequest,
     custodians: network.custodians,eventCustodians:network.eventCustodians,
     connectionView: network.connectionView,
-    snapshot: () => ({ ...network.snapshot(), rtc: rtc?.snapshot() ?? [], discovering: !!active && !starting, error }),
-    stop() { if (disposed) return; disposed = true; discoveryListener?.remove();unsubscribe(); rtc?.stop(); network.stop(); stopLan(); failedLan.clear();streamRequests.clear(); },
+    snapshot: () => ({ ...network.snapshot(), rtc: rtc?.snapshot() ?? [], discovering: !!active && !starting,
+      lanAdvertisement, bluetoothListening:bluetooth?.listening()??false, error }),
+    stop() { if (disposed) return; disposed = true; bluetooth?.stop(); discoveryListener?.remove();unsubscribe(); rtc?.stop(); network.stop(); stopLan(); failedLan.clear();streamRequests.clear(); },
   };
 }

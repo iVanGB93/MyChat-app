@@ -5,7 +5,7 @@ function setup(size=9001,options={}){
  class Directory{constructor(...args){this.uri=path(args);}create(){}}
  const io={opens:0,writes:0,closes:0},writtenBuffers=[];
  class File{constructor(...args){this.uri=path(args);}get exists(){return data.has(this.uri);}get size(){return data.get(this.uri)?.length??0;}create(){data.set(this.uri,new Uint8Array(0));}delete(){data.delete(this.uri);}write(bytes){data.set(this.uri,typeof bytes==='string'?Buffer.from(bytes):Uint8Array.from(bytes));}textSync(){return Buffer.from(data.get(this.uri)).toString();}move(to){data.set(to.uri,data.get(this.uri));data.delete(this.uri);this.uri=to.uri;}open(){io.opens++;const file=this;return {offset:0,readBytes(n){const bytes=data.get(file.uri).slice(this.offset,this.offset+n);this.offset+=bytes.length;return bytes;},writeBytes(bytes){writtenBuffers.push(bytes);io.writes++;const old=data.get(file.uri),next=new Uint8Array(Math.max(old.length,this.offset+bytes.length));next.set(old);next.set(bytes,this.offset);data.set(file.uri,next);this.offset+=bytes.length;},close(){io.closes++;}};}}
- const out={};new Function('require','exports',ts.transpileModule(fs.readFileSync('src/services/identity/rootAttachmentFiles.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(name=>name==='expo-file-system'?{File,Directory,Paths:{document:'own'}}:name.includes('axonic-nearby')?{default:options.native??{}}:name==='./sharedMediaFile'&&options.media?options.media:name==='./localAccount'?{}:name.startsWith('./')?load(name.slice(2)):require(name),out);
+ const out={};new Function('require','exports',ts.transpileModule(fs.readFileSync('src/services/identity/rootAttachmentFiles.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(name=>name==='expo-file-system'?{File,Directory,Paths:{document:'own'}}:name.includes('axonic-nearby')?{default:options.native??{}}:name==='./sharedMediaFile'&&options.media?options.media:name==='./localAccount'?{localAccount:{status:()=>({state:'unlocked',account:options.account?.()})}}:name.startsWith('./')?load(name.slice(2)):require(name),out);
  const f=fixture(size),job={owner:f.manifest.recipient,digest:load('attachmentProtocol').attachmentDigest(f.manifest),descriptor:{manifest:f.manifest,checksum:crypto.createHash('sha256').update(f.plain).digest('hex')}};
  const final=out.rootAttachmentFile(job.owner,job.digest),partial=new File(final.uri.replace(/content$/,'partial'));
  return {...f,out,job,final,partial,data,io,writtenBuffers};
@@ -133,4 +133,36 @@ for(const mode of ['adopted','unchanged','deleted','wrong-size'])test('hash re-r
  if(mode==='adopted')assert.equal(await hash,f.job.descriptor.checksum);
  else await assert.rejects(hash,mode==='unchanged'?e=>e===failure:/removed or changed/);
  assert.equal(sharedReads,mode==='adopted'?1:0);
+});
+
+test('parallel fallback blocks share one full-file hash pass',async()=>{
+ const protocol=load('attachmentProtocol'),block=protocol.ATTACHMENT_STREAM_BLOCK_BYTES;
+ const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+ let f,hashPasses=0;
+ f=setup(block+1,{account:()=>f.manifest.sender,media:{isSharedMediaUri:()=>false,sharedMediaNative:{async hashBlocks(){
+  hashPasses++;await new Promise(resolve=>setImmediate(resolve));
+  return {bytes:f.plain.length,checksum:hash(f.plain),blocks:[hash(f.plain.subarray(0,block)),hash(f.plain.subarray(block))]};
+ }}}});
+ const job={...f.job,owner:f.manifest.sender,descriptor:{...f.job.descriptor,key:Buffer.from(f.key).toString('hex')}};
+ const file=f.out.rootAttachmentFile(job.owner,job.digest);
+ file.write(f.plain);
+ f.data.set(file.uri.replace(/content$/,'relay-signing-key'),Buffer.from(Buffer.from(f.signer).toString('hex')));
+ const [first,last]=await Promise.all([f.out.readRootAttachmentChunks(job,0,1),f.out.readRootAttachmentChunks(job,1,1)]);
+ assert.equal(hashPasses,1);
+ assert.deepEqual([first[0].index,last[0].index],[0,1]);
+});
+
+test('a custody block yields after source hashing when a peer stream takes over',async()=>{
+ const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+ let f,attaching=false;
+ f=setup(1024,{account:()=>f.manifest.sender,media:{isSharedMediaUri:()=>false,sharedMediaNative:{async hashBlocks(){
+  attaching=true;return {bytes:f.plain.length,checksum:hash(f.plain),blocks:[hash(f.plain)]};
+ }}}});
+ const job={...f.job,owner:f.manifest.sender,descriptor:{...f.job.descriptor,key:Buffer.from(f.key).toString('hex')}};
+ const file=f.out.rootAttachmentFile(job.owner,job.digest);
+ file.write(f.plain);
+ f.data.set(file.uri.replace(/content$/,'relay-signing-key'),Buffer.from(Buffer.from(f.signer).toString('hex')));
+ await assert.rejects(f.out.readRootAttachmentChunks(job,0,1,()=>!attaching),/stream took over/);
+ assert.equal(f.io.opens,0,'avoid loading plaintext for encryption');
+ assert.equal((await f.out.readRootAttachmentChunks(job,0,1))[0].index,0);
 });

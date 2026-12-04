@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const stream = require('./patch-webrtc-stream.cjs');
+const wide = require('./patch-webrtc-stream-v2.cjs');
 const root = path.resolve(__dirname, '..');
 const pkg = path.join(root, 'node_modules/react-native-webrtc');
 const dir = path.join(pkg, 'android/src/main/java/com/oney/WebRTCModule');
@@ -37,7 +38,7 @@ const hook = `        // Axonic identity bridge guard v1
 `;
 function patch(source, version) {
     if (version !== '124.0.7') throw Error('Review the identity bridge guard for this react-native-webrtc version');
-    const normalized = stream.strip(source.replace(/\r\n/g, '\n'),'DataChannelWrapper.java');
+    const normalized = stream.strip(wide.strip(source.replace(/\r\n/g, '\n'),'DataChannelWrapper.java'),'DataChannelWrapper.java');
     const original = normalized.replace(authenticatedMethod, '').replace(fields, '').replace(hook, '')
         .replace('DataChannel dataChannel, boolean axonicIdentity)', 'DataChannel dataChannel)')
         .replace('        this.axonicIdentity = axonicIdentity;\n', '');
@@ -51,7 +52,7 @@ function patch(source, version) {
         .replace('    public void onMessage(DataChannel.Buffer buffer) {\n',
             '    public void onMessage(DataChannel.Buffer buffer) {\n' + hook);
     if (normalized !== original && normalized !== expected && normalized !== expected.replace(authenticatedMethod,'')) throw Error('Partial identity guard patch; review before building');
-    return stream.apply(expected,'DataChannelWrapper.java');
+    return wide.apply(stream.apply(expected,'DataChannelWrapper.java'),'DataChannelWrapper.java');
 }
 const observerGuard = `        // Axonic: reject unexpected/extra channels before registering a bridge observer.
         if (axonicIdentityGuard && (!"axonic-identity-v1".equals(dataChannel.label()) || !dataChannels.isEmpty())) {
@@ -85,7 +86,7 @@ function patchPeer(source, name) {
     const exclusion=require('./patch-webrtc-screen-exclusion.cjs');
     const hasExclusion=name==='WebRTCModule.java'&&source.includes('// Axonic: screen control exclusion.');
     const shared=require('./patch-webrtc-shared-call.cjs');
-    const clean=shared.strip(source.replace(/\r\n/g,'\n'),name);
+    const clean=shared.strip(wide.strip(source.replace(/\r\n/g,'\n'),name),name);
     const normalized=stream.strip(hasExclusion?exclusion.stripModuleExclusion(clean):clean,name);let original=normalized;
     for(const [old,next] of [...spec.changes].reverse())original=original.split(next).join(old);
     if(crypto.createHash('sha256').update(original).digest('hex')!==spec.hash)throw Error('Unexpected WebRTC peer source: '+name);
@@ -93,7 +94,7 @@ function patchPeer(source, name) {
     let previous=original;const supported=[original,expected];
     for(let i=0;i<spec.changes.length;i++){const [old,next]=spec.changes[i];previous=previous.split(old).join(next);if((name==='PeerConnectionObserver.java'&&[2,4].includes(i))||(name==='WebRTCModule.java'&&i===1))supported.push(previous);}
     if(!supported.includes(normalized))throw Error('Partial native peer guard patch');
-    const result=shared.apply(stream.apply(expected,name),name);
+    const result=wide.apply(shared.apply(stream.apply(expected,name),name),name);
     return hasExclusion?exclusion.patchExclusion(result,'module','124.0.7'):result;
 }
 if (require.main === module) {

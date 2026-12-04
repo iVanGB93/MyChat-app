@@ -11,7 +11,7 @@ test('route display names endpoints and keeps storage attempts separate from con
 });
 test('route display distinguishes receipt paths, payload sources and unknown media',()=>{
  const legacy={direction:'outgoing',status:'delivered',attachment:{}};
- assert.equal(info.messageInfoRoutes(legacy).length,2);
+ assert.equal(info.messageInfoRoutes(legacy).length,1);
  assert(info.messageInfoRoutes(legacy).every(r=>r.value.startsWith('Unknown')));
  const m={...legacy,messageDelivery:{version:1,method:'custody',scope:'receipt',relays:['relay-id'],at:100,partial:false}};
  const rows=info.messageInfoRoutes(m);assert.match(rows[0].value,/original payload route unknown/);assert.match(rows[0].value,/relay-id/);assert.match(rows[1].value,/Unknown/);
@@ -24,6 +24,28 @@ test('a verified storage signature is shown once without implying delivery',()=>
  assert.equal(rows[1].label,'Relay-signed message storage');
  assert.match(rows[0].value,/Unknown/);
  assert.equal(rows.length,2);
+});
+test('matching payload routes and relays already shown in the route are displayed once',()=>{
+ const route={version:1,method:'custody',scope:'payload',relays:['relay'],at:100,partial:false};
+ const message={peer:'recipient',direction:'outgoing',attachment:{},messageDelivery:route,attachmentDelivery:{...route,at:200},
+  messageStorageRelays:['relay','other'],signedMessageRelay:'relay',attachmentStorageRelays:['relay']};
+ const rows=info.messageInfoRoutes(message);
+ assert.deepEqual(rows.map(r=>r.label),['Message route','Confirmed message storage handoffs']);
+ assert.equal(rows[0].value.match(/\brelay\b/g)?.length,1);
+ assert.match(rows[1].value,/other/);
+ const different={...message,attachmentDelivery:{...route,method:'peer',relays:[]},attachmentStorageRelays:[]};
+ assert.deepEqual(info.messageInfoRoutes(different).slice(0,2).map(r=>r.label),['Message information route','Complete attachment route']);
+});
+test('collapsed route distinguishes payload delivery, relay storage and receipt evidence',()=>{
+ const message={status:'pending',direction:'outgoing',networkStoredUntil:100,messageStorageRelays:['relay']};
+ const route={version:1,scope:'payload',method:'peer',relays:[],partial:false,at:1};
+ assert.equal(info.messageRouteSummary(message,50),'Stored at relay');
+ assert.equal(info.messageRouteSummary(message,100),'Unconfirmed');
+ assert.equal(info.messageRouteSummary({...message,status:'delivered',messageDelivery:{...route,scope:'receipt',method:'custody',relays:['relay']}},50),'Unconfirmed');
+ assert.equal(info.messageRouteSummary({...message,messageDelivery:route},50),'Direct');
+ assert.equal(info.messageRouteSummary({...message,messageDelivery:{...route,partial:true}},50),'Direct observed');
+ assert.equal(info.messageRouteSummary({...message,messageDelivery:{...route,method:'custody',relays:['relay']}},50),'Relayed');
+ assert.equal(info.messageRouteSummary({...message,messageDelivery:{...route,method:'mixed',relays:['relay']}},50),'Direct and relayed');
 });
 test('status timeline preserves unknown historical times and expired custody evidence',()=>{
  const legacy={direction:'outgoing',at:1,status:'delivered',read:true};

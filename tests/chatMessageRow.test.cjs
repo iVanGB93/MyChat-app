@@ -39,19 +39,19 @@ test('the shared media bubble measures local video frames and falls back from a 
  const state=[];let stateIndex=0;
  const react={createElement:(type,props,...children)=>({type,props,children}),useEffect:()=>{},useMemo:fn=>fn(),
   useState:initial=>{const i=stateIndex++;if(!(i in state))state[i]=initial;return [state[i],value=>state[i]=value];}};
- let thumbnail=null,videoRequest,measured;
+ let thumbnail=null,fileUri='file://original',videoRequest,measured;
  const {default:render}=evaluate('src/components/RootAttachmentBubble.tsx',name=>({
   react,'react-native':native,'expo-image':{Image:'Image'},'./chat/message-bubble-styles':layout,
   '../localization/language':{t:text=>text},'../contexts/ThemeContext':{useTheme:()=>({colors:{}})},
   '../modules/identity':{localAccount:{status:()=>({account:'owner'})}},'../modules/media':{attachmentTransferPresentation:()=>null},
   '../modules/messaging':{hasConfirmedDelivery:()=>true},'../modules/ui/transferState':{useReceivingProgress:()=>[null,0]},
-  './chat/useAttachmentFile':{useAttachmentFile:()=>({uri:'file://original'}),useAttachmentPreview:()=>thumbnail},
+  './chat/useAttachmentFile':{useAttachmentFile:()=>fileUri?{uri:fileUri}:null,useAttachmentPreview:()=>thumbnail},
   './chat/useChatMediaViewer':{chatMediaKind:mime=>mime.split('/')[0]},'./chat/useMotionPhoto':{useMotionPhoto:()=>null},
   './chat/useLocalVideoThumbnail':{useLocalVideoThumbnail:(_owner,digest)=>{videoRequest=digest;return {uri:digest?'data:image/jpeg;base64,frame':null};}},
  }[name]??{}));
- function bubble(mime,size){
+ function bubble(mime,size,preview,direction='outgoing'){
   stateIndex=0;
-  return render({message:{id:'media'},media:{fileKey:'key',bytes:1,mime},mediaSize:size,onMediaSize:value=>measured=value}).children[0];
+  return render({message:{id:'media',direction},media:{fileKey:'key',bytes:1,mime,preview},mediaSize:size,onMediaSize:value=>measured=value}).children[0];
  }
  const video=bubble('video/mp4'),frame=video.children[0];
  assert.equal(videoRequest,'key');assert.equal(frame.props.contentFit,'contain');
@@ -64,6 +64,19 @@ test('the shared media bubble measures local video frames and falls back from a 
  assert.equal(photo.props.source.uri,thumbnail);assert.equal(videoRequest,undefined);
  photo.props.onError();
  assert.equal(bubble('image/jpeg').children[0].props.source.uri,'file://original');
+ thumbnail='file://tiny-thumbnail';
+ const tiny={fileKey:'key',width:104,height:138};
+ fileUri=null;
+ assert.equal(bubble('image/jpeg',undefined,tiny,'incoming').children[0].props.source.uri,thumbnail);
+ fileUri='file://original';
+ for(const direction of ['incoming','outgoing']){
+  const image=bubble('image/jpeg',undefined,tiny,direction).children[0];
+  assert.equal(image.props.source.uri,fileUri);assert.equal(image.props.allowDownscaling,true);
+ }
+ bubble('image/jpeg',undefined,tiny).children[0].props.onError();
+ assert.equal(bubble('image/jpeg',undefined,tiny).children[0].props.source.uri,thumbnail);
+ fileUri='file://sharp-original';thumbnail='file://sharp-thumbnail';
+ assert.equal(bubble('image/jpeg',undefined,{fileKey:'key',width:288,height:288}).children[0].props.source.uri,thumbnail);
 });
 test('an identical measured time/status footer is available on the next row’s first render',()=>{
  let scale=1,updates=0;

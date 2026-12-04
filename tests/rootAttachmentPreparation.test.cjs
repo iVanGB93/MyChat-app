@@ -39,17 +39,17 @@ test('an optional preview that would exceed the message envelope is omitted from
  assert(![...f.data.keys()].some(path=>path.endsWith('/preview-wire')));
 });
 test('detailed tall photos retry smaller thumbnails while keeping the existing ciphertext budget',async t=>{
- const attempts=[],encoded=Buffer.from('ffd8ffc000080800f0007800ffd9','hex').toString('base64');
+ const attempts=[],encoded=Buffer.from('ffd8ffc000080801e000a000ffd9','hex').toString('base64');
  const f=setup(t,{thumbnail:(_uri,[{resize}],options)=>{
   attempts.push({width:resize.width,quality:options.compress});
   return attempts.length<4?{width:resize.width,height:resize.width*3,uri:'tmp/too-large.jpg',base64:'A'.repeat(9000)}
-   :{width:120,height:240,uri:'tmp/fits.jpg',base64:encoded};
+   :{width:resize.width,height:resize.width*3,uri:'tmp/fits.jpg',base64:encoded};
  }});
  const d=await f.out.prepareRootAttachment(f.input);
- assert.equal(attempts[0].width,288);assert(attempts[0].quality>.55);
- assert.equal(attempts[1].width,160);assert.equal(attempts.length,4);
- assert.equal(d.manifest.preview.width,120);
- assert.equal(d.manifest.preview.height,240);
+ assert.deepEqual(attempts.map(attempt=>attempt.width),[352,160,160,160]);
+ assert(attempts[0].quality>.55);
+ assert.equal(d.manifest.preview.width,160);
+ assert.equal(d.manifest.preview.height,480);
  const job={owner:f.ids[0].record.account,digest:a.attachmentDigest(d.manifest),descriptor:d};
  assert.equal(Buffer.from(a.openAttachmentPreview(d.manifest,f.key,Buffer.from(await f.out.readRootAttachmentPreview(job),'base64'))).toString('base64'),encoded);
 });

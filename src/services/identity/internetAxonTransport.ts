@@ -14,6 +14,11 @@ export const SECOND_NEURON = Object.freeze({
 });
 export const BOOTSTRAP_NEURONS = Object.freeze([FIRST_NEURON, SECOND_NEURON]);
 export const configuredWakeCustodian=(account:unknown)=>BOOTSTRAP_NEURONS.find(peer=>peer.account===account);
+export type InternetAxonPeer = {account:string; endpoint:string; certificate?:string};
+export type InternetAxonNative = NativeAxonTransport & {
+  axonWssConnect(host: string, account: string): Promise<string>;
+  axonWssConnectWithCertificate?(host:string, account:string, certificate:string):Promise<string>;
+};
 
 function bootstrapHost(input: string): string | null {
   // React Native's URL implementation only exposes hostname for HTTP(S).
@@ -31,15 +36,20 @@ export function parseBootstrapEndpoint(input: string): string | null {
   return host ? `wss://${host}/v2/axon` : null;
 }
 
-export function createInternetAxonConnector(native: NativeAxonTransport & {
-  axonWssConnect(host: string, account: string): Promise<string>;
-}, localAccount: () => string | null, peers: () => readonly {account:string; endpoint:string}[] = () => BOOTSTRAP_NEURONS) {
+export function createInternetAxonConnector(native: InternetAxonNative, localAccount: () => string | null,
+  peers: () => readonly InternetAxonPeer[] = () => BOOTSTRAP_NEURONS) {
   return async (candidate: NeuronCandidate, context: ConnectionContext) => {
     const own = localAccount();
     const seed = peers().find(peer => peer.endpoint === candidate.endpoint && peer.account === candidate.account);
     const host = seed && bootstrapHost(seed.endpoint);
     if (candidate.route !== 'internet' || !host || !own || !/^axonic:1:[0-9a-f]{64}$/.test(own)
       || context.signal.aborted) throw Error('Unsupported internet axon route');
+    const certificate = seed.certificate;
+    if (certificate) {
+      const connect = native.axonWssConnectWithCertificate;
+      if (!connect) throw Error('Custom certificates unavailable in this build');
+      return openNativeWire(native, context, () => connect.call(native, host, own, certificate));
+    }
     return openNativeWire(native, context, () => native.axonWssConnect(host, own));
   };
 }

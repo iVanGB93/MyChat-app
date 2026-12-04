@@ -1,8 +1,8 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('fs'),ts=require('typescript'),crypto=require('crypto'),{DatabaseSync}=require('node:sqlite');
 const {load,fixture,now}=require('./helpers/attachment.cjs'),a=load('attachmentProtocol'),{createAttachmentTransfer:makeTransfer}=load('attachmentTransfer');
 function createAttachmentTransfer(d){
- const {store,readChunk,readChunks,writeChunk,writeChunks,commitFile,reuseFile,readPreview,savePreview,hasPreview,peers,request,sharedPeers,bulkPeers,blockStreamPeers,uploadBatchPeers,batchChunks,batchWindow,bulkRequest,directStream,serveStream,sendingStream,...policy}=d;
- return makeTransfer({...policy,storage:{jobs:store,files:{readChunk,readChunks,writeChunk,writeChunks,commitFile,reuseFile,readPreview,savePreview,hasPreview}},connections:{peers,request,sharedPeers,bulkPeers:bulkPeers??peers,blockStreamPeers:blockStreamPeers??peers,uploadBatchPeers:uploadBatchPeers??peers,batchChunks,batchWindow:batchWindow??(()=>d.downloadWindow?Math.min(2,d.downloadWindow):1),bulkRequest:bulkRequest??request,directStream,serveStream,sendingStream}});
+ const {store,readChunk,readChunks,writeChunk,writeChunks,commitFile,reuseFile,readPreview,savePreview,hasPreview,peers,request,sharedPeers,bulkPeers,blockStreamPeers,uploadBatchPeers,batchChunks,batchWindow,bulkRequest,directStream,serveStream,sendingStream,canSendDirectStream,streamReceiptDeadline,...policy}=d;
+ return makeTransfer({...policy,storage:{jobs:store,files:{readChunk,readChunks,writeChunk,writeChunks,commitFile,reuseFile,readPreview,savePreview,hasPreview}},connections:{peers,request,sharedPeers,bulkPeers:bulkPeers??peers,blockStreamPeers:blockStreamPeers??peers,uploadBatchPeers:uploadBatchPeers??peers,batchChunks,batchWindow:batchWindow??(()=>d.downloadWindow?Math.min(2,d.downloadWindow):1),bulkRequest:bulkRequest??request,directStream,serveStream,sendingStream,canSendDirectStream,streamReceiptDeadline}});
 }
 function directContext(t,overrides={}){
  const f=context(t),charges=[],sender=createAttachmentTransfer({...f.deps(0),trial:(_owner,event)=>charges.push(event)}),base=f.deps(1);
@@ -40,6 +40,24 @@ test('locally reused media sends its receipt to the original sender when it reco
  assert.equal((await f.job(1)).phase,'complete');
  assert.equal((await f.job(0)).phase,'complete');
  assert(f.complete.includes('outgoing'));
+});
+
+test('a failed payload request does not delay the first verified receipt',async t=>{
+ const f=context(t,1000),sender=createAttachmentTransfer(f.deps(0)),source=f.manifest.sender;
+ const peer={account:f.manifest.recipient,device:f.manifest.recipientDevice,expiresAt:now+60000};
+ let reused=false,failedReads=0;
+ const receiver=createAttachmentTransfer({...f.deps(1),peers:()=>[source],
+  bulkRequest:async()=>{failedReads++;return '{bad response';},
+  request:(_peer,raw)=>sender.receive(raw,peer),
+  reuseFile:async()=>{if(!reused)return false;f.written[0]=f.plain.slice();return true;},
+ });
+ await sender.enqueue(f.descriptor,'outgoing');await receiver.enqueue(f.descriptor,'incoming');
+ await receiver.tick();assert.equal(failedReads,1);
+ assert.equal((await f.job(0)).receipt,null);
+ f.advance(1100);reused=true;
+ await receiver.tick();
+ assert((await f.job(0)).receipt);
+ assert.equal((await f.job(1)).phase,'complete');
 });
 
 test('outgoing media waits for the descriptor route and only offers bytes to its bound relay',async t=>{
@@ -522,17 +540,24 @@ test('durable attachment jobs survive worker recreation and only complete after 
  const receiver=createAttachmentTransfer(f.deps(1));await receiver.enqueue(f.descriptor,'incoming');for(let i=0;i<8;i++)await receiver.tick();
  assert.equal((await f.job(1)).phase,'complete');assert.equal(f.chunks.size,0);f.advance(3000);await sender.tick();assert.equal((await f.job(0)).phase,'complete');assert(f.complete.includes('incoming'));assert(f.complete.includes('outgoing'));
 });
-test('last download window publishes only after file verification and durable receipt in the same turn',async t=>{
+test('last download window verifies, durably publishes, and acknowledges in the same turn',async t=>{
  const f=context(t,12_000_001),sender=createAttachmentTransfer(f.deps(0));await sender.enqueue(f.descriptor,'outgoing');
  for(let i=0;i<5;i++)await sender.tick();
  const base=f.deps(1),events=[];
  const receiver=createAttachmentTransfer({...base,downloadWindow:4,
   commitFile:async(...args)=>{await base.commitFile(...args);events.push('verified');},
+  request:async (peer,raw)=>{
+   if(JSON.parse(raw).operation==='receipt'){
+    assert.deepEqual(events,['verified','published']);
+    assert.equal(f.chunks.size,2,'custody is retained until the remote receipt is acknowledged');
+    events.push('acknowledging');
+   }
+   return base.request(peer,raw);
+  },
   completed:async(job,current)=>{assert.deepEqual(events,['verified']);assert.deepEqual((await f.job(1)).receipt,job.receipt);assert(job.receipt);events.push('published');await base.completed(job,current);}});
  await receiver.enqueue(f.descriptor,'incoming');await receiver.tick();
- assert.deepEqual(events,['verified','published']);assert.equal((await f.job(1)).phase,'confirming');
- assert.equal(f.chunks.size,2,'custody is retained until the remote receipt is acknowledged');
- await receiver.tick();assert.equal((await f.job(1)).phase,'complete');assert.equal(f.chunks.size,0);assert.equal(f.complete.length,1);
+ assert.deepEqual(events,['verified','published','acknowledging']);
+ assert.equal((await f.job(1)).phase,'complete');assert.equal(f.chunks.size,0);assert.equal(f.complete.length,1);
 });
 
 test('locking during final verification prevents receipt signing and immediate publication',async t=>{
@@ -790,8 +815,8 @@ test('attachment timings aggregate fixed stages and preserve failures without re
 test('offline custody cleanup does not republish a delivered attachment every tick',async t=>{
  const f=context(t,12_000_001),sender=createAttachmentTransfer(f.deps(0));await sender.enqueue(f.descriptor,'outgoing');for(let n=0;n<4;n++)await sender.tick();
  const base=f.deps(1);let online=true,publications=0;
- const receiver=createAttachmentTransfer({...base,downloadWindow:4,peers:()=>online?base.peers():[],completed:async(...args)=>{publications++;return base.completed(...args);}});
- await receiver.enqueue(f.descriptor,'incoming');await receiver.tick();online=false;
+ const receiver=createAttachmentTransfer({...base,downloadWindow:4,peers:()=>online?base.peers():[],completed:async(...args)=>{await base.completed(...args);if(++publications===1)online=false;}});
+ await receiver.enqueue(f.descriptor,'incoming');await receiver.tick();
  for(let n=0;n<20;n++)await receiver.tick();
  assert.equal((await f.job(1)).phase,'confirming');assert.equal(publications,1);
  receiver.invalidate();await receiver.tick();assert.equal(publications,2,'new account generation rechecks durable chat publication');
@@ -917,6 +942,29 @@ test('recipient status cannot complete sender without a valid signed receipt',as
  await sender.tick();assert.equal((await f.job(0)).receipt,null);assert.notEqual((await f.job(0)).phase,'complete');assert.deepEqual(f.complete,[]);
 });
 
+test('a verified direct receipt updates sender chat while the transfer worker is waiting',async t=>{
+ const f=context(t,1000),base=f.deps(0);
+ let enter,release;
+ const entered=new Promise(resolve=>{enter=resolve;});
+ const pending=new Promise(resolve=>{release=resolve;});
+ const sender=createAttachmentTransfer({...base,request:async(...args)=>{enter();await pending;return base.request(...args);}});
+ const job=await sender.enqueue(f.descriptor,'outgoing');
+ const tick=sender.tick();
+ try{
+  await entered;
+  const receipt=await f.deps(1).signReceipt(f.manifest);
+  const peer={account:f.manifest.recipient,device:f.manifest.recipientDevice,expiresAt:now+60000};
+  const request=JSON.stringify({version:1,operation:'direct-receipt',digest:job.digest,receipt});
+  assert.equal(JSON.parse(await sender.receive(request,peer)).status,'completed');
+  assert.equal(JSON.parse(await sender.receive(request,peer)).status,'completed');
+  assert.deepEqual((await f.job(0)).receipt,receipt);
+  assert.deepEqual(f.complete,['outgoing']);
+ }finally{release();await tick;}
+ await sender.tick();
+ assert.equal((await f.job(0)).phase,'complete');
+ assert.deepEqual(f.complete,['outgoing']);
+});
+
 test('held custody sleeps between recovery polls but a signed direct receipt bypasses that wait',async t=>{
  const f=context(t),base=f.deps(0);let statusCalls=0;
  const sender=createAttachmentTransfer({...base,request:async(peer,raw)=>{if(JSON.parse(raw).operation==='status')statusCalls++;return base.request(peer,raw);}});
@@ -941,7 +989,7 @@ test('direct receipt tells receiver about partial custodians and cleanup survive
  assert.equal(f.chunks.size,1);
  const peer={account:f.ids[1].record.account,device:f.ids[1].device.id,expiresAt:now+60000};
  const deps={...base,peers:()=>[f.manifest.sender,f.ids[2].record.account],request:(p,raw)=>p===f.manifest.sender?sender.receive(raw,peer):base.request(p,raw),directStream:async()=>{f.written.push(f.plain.slice());return true;}};
- let receiver=createAttachmentTransfer(deps);await receiver.enqueue(f.descriptor,'incoming');await receiver.tick();await receiver.tick();
+ let receiver=createAttachmentTransfer(deps);await receiver.enqueue(f.descriptor,'incoming');await receiver.tick();
  assert.equal((await f.job(1)).phase,'confirming');assert.equal(f.chunks.size,1);assert((await f.job(1)).custodians.includes(f.ids[2].record.account));
  receiver.stop();receiver=createAttachmentTransfer(deps);await receiver.tick();
  assert.equal((await f.job(1)).phase,'complete');assert.equal(f.chunks.size,0);assert(f.rows[0].receipt);
@@ -977,4 +1025,56 @@ test('a rejected preview leaves the original relay upload and checksum verificat
  const reader=createAttachmentTransfer({...f.deps(1),hasPreview:()=>false,savePreview:async()=>assert.fail('unverified preview')});
  await reader.enqueue(descriptor,'incoming');await reader.tick();
  assert((await f.store.get(manifest.recipient,digest)).receipt);
+});
+
+test('an open RTC route gets its bounded head start when the status probe is unavailable',async t=>{
+ const f=context(t,1000),base=f.deps(0);let offers=0;
+ const sender=createAttachmentTransfer({...base,canSendDirectStream:()=>true,peers:()=>[f.manifest.recipient,...base.peers()],
+  request:async(peer,raw)=>{const op=JSON.parse(raw).operation;if(op==='direct-status')return null;if(op==='offer')offers++;return base.request(peer,raw);}});
+ await sender.enqueue(f.descriptor,'outgoing');await sender.tick();
+ assert.equal(offers,0);assert.equal((await f.job(0)).phase,'queued');
+ f.advance(3100);await sender.tick();
+ assert.equal(offers,1);
+});
+test('custody preparation stopped by an admitted direct stream keeps its checkpoint retryable',async t=>{
+ const f=context(t,300001),base=f.deps(0);let active=false;
+ const sender=createAttachmentTransfer({...base,sendingStream:()=>active,
+  readChunks:async(_job,_index,_count,_purpose,continueRead)=>{active=true;assert.equal(continueRead(),false);throw Error('stream took over');}});
+ await sender.enqueue(f.descriptor,'outgoing');await sender.tick();
+ const before=await f.job(0);
+ assert.equal(before.phase,'uploading');
+ await sender.tick();assert.deepEqual(await f.job(0),before);
+});
+
+test('verified stream waits for the signed receipt and resumes custody if it never arrives',async t=>{
+ const f=context(t,1000),base=f.deps(0);let offers=0;
+ const sender=createAttachmentTransfer({...base,streamReceiptDeadline:()=>now+2000,request:async(peer,raw)=>{
+  if(JSON.parse(raw).operation==='offer')offers++;return base.request(peer,raw);
+ }});
+ await sender.enqueue(f.descriptor,'outgoing');await sender.tick();
+ assert.equal(offers,0);assert.equal((await f.job(0)).receipt,null);
+ f.advance(2001);await sender.tick();
+ assert.equal(offers,1);
+});
+test('signed receipt bypasses the stream receipt deadline',async t=>{
+ const f=context(t,1000),sender=createAttachmentTransfer({...f.deps(0),streamReceiptDeadline:()=>now+2000});
+ const job=await sender.enqueue(f.descriptor,'outgoing');
+ const receipt=await f.deps(1).signReceipt(f.manifest);
+ const peer={account:f.manifest.recipient,device:f.manifest.recipientDevice,expiresAt:now+60000};
+ const result=await sender.receive(JSON.stringify({version:1,operation:'direct-receipt',digest:job.digest,receipt}),peer);
+ assert.equal(JSON.parse(result).status,'completed');await sender.tick();
+ assert.equal((await f.job(0)).phase,'complete');assert.deepEqual(f.complete,['outgoing']);
+});
+
+test('wide RTC requests cannot smuggle WSS fields or an unrecognized transport',async t=>{
+ const f=context(t,1000),frames=[];
+ const sender=createAttachmentTransfer({...f.deps(0),serveStream:async(_job,_live,id,wideRtc)=>{frames.push([id,wideRtc]);return true;}});
+ const job=await sender.enqueue(f.descriptor,'outgoing');
+ const peer={account:f.manifest.recipient,device:f.manifest.recipientDevice,expiresAt:now+60000};
+ const request=extra=>sender.receive(JSON.stringify({version:1,operation:'direct-stream',digest:job.digest,...extra}),peer).then(JSON.parse);
+ assert.equal((await request({transport:'bogus'})).status,'unavailable');
+ assert.equal((await request({transport:'rtc-v2',id:'d'.repeat(64)})).status,'unavailable');
+ assert.equal((await request({transport:'rtc-v2'})).status,'streaming');
+ assert.equal((await request({})).status,'streaming');
+ assert.deepEqual(frames,[[undefined,true],[undefined,false]]);
 });

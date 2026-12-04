@@ -19,12 +19,16 @@ final class AxonicStreamDataGuard {
         if (rejected || !authorized || offset < consumed || offset > received) return false;
         consumed = offset; return true;
     }
-    synchronized boolean receive(ByteBuffer data, boolean binary) {
-        if (rejected) return false;
+    static boolean isStream(String label) {
+        return "axonic-stream-v1".equals(label) || "axonic-stream-v2".equals(label);
+    }
+    synchronized boolean receive(ByteBuffer data, boolean binary, String label) {
+        if (rejected || !isStream(label)) return false;
+        int frameBytes = "axonic-stream-v2".equals(label) ? 32 * 1024 : 16 * 1024;
         int size = data == null ? 0 : data.remaining();
         boolean valid = size > 0;
         if (binary) {
-            valid &= authorized && size <= 16 * 1024 && received + size <= total
+            valid &= authorized && size <= frameBytes && received + size <= total
                 && received - consumed + size <= WINDOW;
             if (valid) received += size;
         } else {

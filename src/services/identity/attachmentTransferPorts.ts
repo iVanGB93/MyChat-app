@@ -21,7 +21,7 @@ export interface AttachmentFileStore {
  /** Verify and bind an existing local file; false means normal download. */
  reuseFile?(job:AttachmentJob,current:()=>boolean):Promise<boolean>;
  readChunk(job:AttachmentJob,index:number):Promise<AttachmentChunk>;
- readChunks?(job:AttachmentJob,index:number,count:number):Promise<AttachmentChunk[]>;
+ readChunks?(job:AttachmentJob,index:number,count:number,purpose?:'custody'|'peer',continueRead?:()=>boolean):Promise<AttachmentChunk[]>;
  /** Idempotent index writes; resolve only after bytes are durable. */
  writeChunk(job:AttachmentJob,index:number,plain:Uint8Array,current:()=>boolean):Promise<void>;
  writeChunks?(job:AttachmentJob,index:number,plain:Uint8Array[],current:()=>boolean):Promise<void>;
@@ -36,5 +36,7 @@ export interface AttachmentTransferConnections extends AttachmentRequests {
  directStream?(job:AttachmentJob,live:()=>Promise<boolean>,expected:DirectAttachmentExpectation):Promise<boolean|'unavailable'>;
  /** Local admitted stream only; readiness hints must never suppress custody. */
  sendingStream?(job:AttachmentJob):boolean;
- serveStream?(job:AttachmentJob,live:()=>Promise<boolean>,wssId?:string):Promise<boolean>;
+ canSendDirectStream?(job:AttachmentJob):boolean;
+ streamReceiptDeadline?(job:AttachmentJob):number|undefined;
+ serveStream?(job:AttachmentJob,live:()=>Promise<boolean>,wssId?:string,wideRtc?:boolean):Promise<boolean>;
 }

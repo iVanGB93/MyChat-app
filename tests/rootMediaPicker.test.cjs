@@ -4,6 +4,7 @@ function setup(){
  const calls=[],queued=[];
  const picker={requestCameraPermissionsAsync:async()=>{calls.push('permission');return {granted:permission};},launchCameraAsync:async options=>{calls.push(['camera',options]);return result;},launchImageLibraryAsync:async options=>{calls.push(['library',options]);return result;}};
  const output={};new Function('require','exports',ts.transpileModule(fs.readFileSync('src/modules/ui/mediaPicker.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(name=>({
+  '../network':{withAttachmentPickerNetwork:pick=>pick()},
   '../../services/identity/attachmentSelectionLimits':require('./helpers/attachment.cjs').load('attachmentSelectionLimits'),
   'expo-image-picker':picker,'expo-audio':{AudioModule:{getRecordingPermissionsAsync:async()=>({granted:microphone}),requestRecordingPermissionsAsync:async()=>({granted:microphone})}},'../../localization/language':{t:text=>text},'../identity':{localAccount:{status:()=>status},validAccountId:x=>['owner','peer','other'].includes(x)},'../../services/identity/attachmentProtocol':{ATTACHMENT_MAX_BYTES:250*1024*1024},'../media':{queueRootAttachmentBatch:async input=>{for(const a of input.items)queued.push([input.peer,a.uri,a.name,a.mime,input.owner,input.reply,a.caption]);return 'selection';}}
  }[name]??(name==='../storage'?{pickRootSharedMedia:()=>undefined,withRootPickedMedia:async(items,work)=>work(items)}:undefined)),output);

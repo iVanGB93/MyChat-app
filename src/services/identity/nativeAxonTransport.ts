@@ -36,7 +36,7 @@ export function createNativeAxonConnector(native: NativeAxonTransport) {
 export function adoptNativeAxonWire(native: NativeAxonTransport, id: string, hello: string, context: ConnectionContext) {
   return openNativeWire(native, context, async () => id, hello,true);
 }
-export async function openNativeWire(native: NativeAxonTransport, context: ConnectionContext,
+export async function openNativeWire(native: Omit<NativeAxonTransport,'axonConnect'>, context: ConnectionContext,
   dial: () => Promise<string>, firstFrame?: string, lan=false): Promise<AxonWire> {
     let id: string | undefined, closed = false, listening = false, writing = false, queuedBytes = 0;
     let mediaEnabled=false;

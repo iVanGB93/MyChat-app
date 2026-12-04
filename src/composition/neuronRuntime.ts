@@ -32,7 +32,7 @@ import {confirmMessageReceipt,recordGroupCustody,recordMessageCustody} from '../
 import {diagnosticJournal} from '../services/diagnosticJournal';
 import {relayInventory} from '../services/identity/relayInventory';
 import type {CustodyEnvelope} from '../services/identity/custodyProtocol';
-import {bootstrapPeers,loadBootstrapEndpoint} from '../services/identity/bootstrapSettings';
+import {bootstrapPeers,loadBootstrapEndpoint,subscribeBootstrapChanges} from '../services/identity/bootstrapSettings';
 import {loadRecoverySettings} from '../services/recoverySettings';
 import {createGroupCustodyCourier} from '../services/identity/groupCustodyCourier';
 import type {IdentityPeer} from '../services/identity/identityClient';
@@ -107,6 +107,8 @@ export const notifyPeerTyping=(peer:string,value:boolean,group?:string)=>activeA
 let inspectContribution:(()=>{privateRelay:ReturnType<ReturnType<typeof createCustodyService>['contribution']>|null;groupRelay:ReturnType<ReturnType<typeof createGroupCustodyService>['contribution']>|null;mediaRelay:ReturnType<ReturnType<typeof createAttachmentCustody>['contribution']>|null})|null=null;
 export function localAccountScorecard(n=localAccountNetworkSnapshot()){return networkScorecard({state:n?.state??'unavailable',connected:n?.pool?.connections.filter(c=>c.state==='connected').length??0,error:!!n?.error,...(inspectContribution?.()??{privateRelay:null,groupRelay:null,mediaRelay:null})});}
 let activeSnapshot: (() => ReturnType<ReturnType<typeof createLanIdentityRuntime>['snapshot']>) | null = null;
+let activeBluetooth:ReturnType<typeof createLanIdentityRuntime>['bluetooth']=null;
+export const localBluetoothAxon=():Pick<NonNullable<typeof activeBluetooth>,'paired'|'listen'|'dial'|'stop'>|null=>activeBluetooth;
 let readConnectionView:ReturnType<typeof createLanIdentityRuntime>['connectionView']|null=null;
 export const localAccountConnectionView=()=>readConnectionView?.()??[];
 let diagnosticNetworkStartedAt:number|null=null;
@@ -218,12 +220,14 @@ function createLocalAccountNetwork(recoveryPeers:()=>ReadonlySet<string>|undefin
     const result=await peerResolver.resolve(account);return result.status==='found'?result.record??null:null;
   }};
   let bootstrapLoaded=false;
-  const runtime = createLanIdentityRuntime({release:()=>appRelease,recoveryPeers,onStartupPhase:phase=>diagnosticJournal.record(phase==='bootstrap'?'network_bootstrap_started':'network_discovery_expanded'),onQualityChanged:networkChanges.changed,onWorkChanged:()=>{transportWork.changed();networkChanges.changed();}, remembered:()=>rememberedPeers,
+  const streamGuardVersion=NativeModules.WebRTCModule?.axonicStreamGuardVersion?.();
+  const nativeStreamGuard=streamGuardVersion===1||streamGuardVersion===2;
+  const runtime = createLanIdentityRuntime({release:()=>appRelease,recoveryPeers,bluetoothForeground:()=>AppState.currentState==='active',onStartupPhase:phase=>diagnosticJournal.record(phase==='bootstrap'?'network_bootstrap_started':'network_discovery_expanded'),onQualityChanged:networkChanges.changed,onWorkChanged:()=>{transportWork.changed();networkChanges.changed();}, remembered:()=>rememberedPeers,
     onConnected:peer=>{const account=owner();if(account)void remembered.remember(account,peer).catch(()=>{});},
     identity: localAccount, native, store: records, now: Date.now, limit: allowedAxons(),
     // Advertise the registration protocol as a client; ordinary phones do not mint FCM leases.
     onPush:Object.assign(async()=>JSON.stringify({status:'unsupported'}),{gateway:false}),
-    onAttachment:Object.assign(async(raw:string,peer:IdentityPeer)=>{try{return (await ownAttachments?.receive(raw,peer))??await attachmentService()?.receive(raw,peer)??'{"status":"rejected"}';}finally{relayChanges.changed();}},{wssBinary:(raw:Uint8Array,peer:IdentityPeer)=>ownAttachments?.receiveWssBinary(raw,peer)??false,wssStream:(raw:string,peer:IdentityPeer)=>ownAttachments?.receiveWss(raw,peer)??false,uploadBatch:true,streams:Platform.OS==='android'&&!!Native?.attachmentStageStream&&NativeModules.WebRTCModule?.axonicIdentityGuardVersion?.()===1&&NativeModules.WebRTCModule?.axonicStreamGuardVersion?.()===1}),
+    onAttachment:Object.assign(async(raw:string,peer:IdentityPeer)=>{try{return (await ownAttachments?.receive(raw,peer))??await attachmentService()?.receive(raw,peer)??'{"status":"rejected"}';}finally{relayChanges.changed();}},{wssBinary:(raw:Uint8Array,peer:IdentityPeer)=>ownAttachments?.receiveWssBinary(raw,peer)??false,wssStream:(raw:string,peer:IdentityPeer)=>ownAttachments?.receiveWss(raw,peer)??false,uploadBatch:true,streams:Platform.OS==='android'&&!!Native?.attachmentStageStream&&NativeModules.WebRTCModule?.axonicIdentityGuardVersion?.()===1&&nativeStreamGuard}),
     onCallControl:async(raw,peer)=>{try{return await callService()?.receive(raw,peer)??null;}catch{return null;}},
     onCallRelay:async(raw,peer)=>{try{return await callService()?.receiveRelay(raw,peer)??'{}';}catch{return '{}';}},
     onCallMediaRelay:async(raw,peer)=>{try{return await callService()?.relayMedia(raw,peer)??false;}catch{return false;}},
@@ -232,9 +236,13 @@ function createLocalAccountNetwork(recoveryPeers:()=>ReadonlySet<string>|undefin
     onChatMessage: async message => { try { const presenceHint=await presence.receive(message.from,message.text);if(presenceHint!==null)return presenceHint;const hint=await activity.receive(message.from,message.text);return hint===null?await receiveMessage(message):hint; } catch { return false; } },
     rtc: Platform.OS==='android'&&NativeModules.WebRTCModule?.axonicIdentityGuardVersion?.()===1?{
       mediaLane:typeof Native?.axonEnableMediaLane==='function',
-      streamCredit:NativeModules.WebRTCModule?.axonicStreamGuardVersion?.()===1?async(channel,value,authorize)=>
+      wideAttachmentFrames:streamGuardVersion===2,
+      streamCredit:nativeStreamGuard?async(channel,value,authorize)=>
         typeof channel._peerConnectionId==='number'&&typeof channel._reactTag==='string'&&
         await NativeModules.WebRTCModule.axonicStreamCredit(channel._peerConnectionId,channel._reactTag,value,authorize)===true:undefined,
+      sendAttachmentBinary:typeof NativeModules.WebRTCModule?.dataChannelSend==='function'?(channel,base64)=>{
+        NativeModules.WebRTCModule.dataChannelSend(channel._peerConnectionId,channel._reactTag,base64,'binary');
+      }:undefined,
       wait: Native?.axonMessageWait ? milliseconds => Native!.axonMessageWait!(milliseconds) : undefined,
       authenticated:NativeModules.WebRTCModule?.axonicIdentityAuthenticated?channel=>{
         if(typeof channel._peerConnectionId==='number'&&typeof channel._reactTag==='string')NativeModules.WebRTCModule.axonicIdentityAuthenticated(channel._peerConnectionId,channel._reactTag);
@@ -307,6 +315,7 @@ function createLocalAccountNetwork(recoveryPeers:()=>ReadonlySet<string>|undefin
   const unprofile=subscribeRootProfileChanges(()=>profileRecovery.changed());
   profileRecovery.changed();void migrateSharedProfileAvatar().catch(()=>{});
   const transportWork=createEventDeadlineTask({now:Date.now,run:async()=>{runtime.tick();networkChanges.changed();return owner()?runtime.nextDeadline():Infinity;}});
+  const unbootstrap=subscribeBootstrapChanges(()=>transportWork.changed());
   void loadBootstrapEndpoint().catch(()=>{}).finally(()=>{bootstrapLoaded=true;transportWork.changed();});
   const privateInboxWork=createEventDeadlineTask({now:Date.now,run:async()=>{const before=courier.diagnostics().startedPasses;const pass=courier.tick();if(courier.diagnostics().startedPasses!==before)void pass.finally(()=>privateInboxWork.changed()).catch(()=>{});return courier.nextDeadline();}});
   const groupInboxWork=createEventDeadlineTask({now:Date.now,run:async()=>{const before=groupCourier.diagnostics().startedPasses;const pass=groupCourier.tick();if(groupCourier.diagnostics().startedPasses!==before)void pass.finally(()=>groupInboxWork.changed()).catch(()=>{});return groupCourier.nextDeadline();}});
@@ -337,7 +346,7 @@ function createLocalAccountNetwork(recoveryPeers:()=>ReadonlySet<string>|undefin
   const pump=()=>{for(const work of workers)work.runDue();ownAttachments?.runDue();};
   const maintenance=createCustodyMaintenance({owner,now:Date.now,sweep:async()=>{const current=service();if(current)await Promise.all([current.sweep(),custody?.group.sweep(),attachmentService()?.sweep()]);},changed:relayChanges.changed});
   const offMaintenance=localAccount.subscribe(maintenance.changed);maintenance.changed();
-  runtime.tick(); inspectDirectory = directory.snapshot; activeLookup = directory.refresh; activeSnapshot = runtime.snapshot;readConnectionView=runtime.connectionView;inspectContribution=()=>({privateRelay:custody?.owner===owner()?custody.service.contribution():null,groupRelay:custody?.owner===owner()?custody.group.contribution():null,mediaRelay:attachments?.owner===owner()?attachments.service.contribution():null});networkChanges.changed();
+  runtime.tick(); inspectDirectory = directory.snapshot; activeLookup = directory.refresh; activeSnapshot = runtime.snapshot;activeBluetooth=runtime.bluetooth;readConnectionView=runtime.connectionView;inspectContribution=()=>({privateRelay:custody?.owner===owner()?custody.service.contribution():null,groupRelay:custody?.owner===owner()?custody.group.contribution():null,mediaRelay:attachments?.owner===owner()?attachments.service.contribution():null});networkChanges.changed();
   inspectWake=()=>({private:custody?.wake.diagnostics()??null,group:custody?.groupWake.diagnostics()??null});
   const pollDiagnostics=()=>({events:inboxEvents.diagnostics(),private:courier.diagnostics(),group:groupCourier.diagnostics(),pendingDerivations:delivery.snapshot().pendingDerivations});
   inspectPolling=pollDiagnostics;
@@ -403,7 +412,7 @@ function createLocalAccountNetwork(recoveryPeers:()=>ReadonlySet<string>|undefin
       // inbox event too, even if the existing connection never reconnects.
       privateInboxWork.changed();groupInboxWork.changed();
       ownAttachments?.wake();pump();
-    }, refreshRoutes(){syncPushRegistration();runtime.tick();}, tick:pump, stop() { stopped=true;push?.stop();push=null;pushOwner=null;inspectPush=null;receiptConfirmation.stop();recoveryListeners.clear();inspectCoordinator=null;unchat();unjournal();uncallwake();for(const work of workers)work.stop();stateWork.stop();capabilityWork.stop();groupWork.stop();directoryWork.stop();untopology();inboxEvents.stop();callEvents.stop();metadataReads.clear();deliveryReads.clear();outbox.clear();capabilities.clear();activity.clear();presence.clear();if(activeActivity===activity)activeActivity=null;if(activeGroupCallPresence===presence)activeGroupCallPresence=null;unqueue();unprofile();unconnected();profileRecovery.stop();delivery.stop();ownAttachments.stop();if(activePeerResolver===peerResolver.resolve)activePeerResolver=null;peerResolver.stop();stopCalls();courier.stop();groupCourier.stop();custody?.groupWake.stop();custody?.wake.stop();directory.stop(); if (activeLookup === directory.refresh) activeLookup = null; if (inspectDirectory ===directory.snapshot) inspectDirectory = null; if(inspectPolling===pollDiagnostics)inspectPolling=null; if (activeSnapshot === runtime.snapshot) {activeSnapshot = null;readConnectionView=null;inspectContribution=null;inspectWake=null;networkChanges.changed();} custody = null; offMaintenance();maintenance.stop(); unsub(); unlimit(); runtime.stop(); } };
+    }, refreshRoutes(){syncPushRegistration();runtime.tick();}, tick:pump, stop() { stopped=true;push?.stop();push=null;pushOwner=null;inspectPush=null;receiptConfirmation.stop();recoveryListeners.clear();inspectCoordinator=null;unchat();unjournal();uncallwake();for(const work of workers)work.stop();stateWork.stop();capabilityWork.stop();groupWork.stop();directoryWork.stop();untopology();inboxEvents.stop();callEvents.stop();metadataReads.clear();deliveryReads.clear();outbox.clear();capabilities.clear();activity.clear();presence.clear();if(activeActivity===activity)activeActivity=null;if(activeGroupCallPresence===presence)activeGroupCallPresence=null;unqueue();unprofile();unconnected();profileRecovery.stop();delivery.stop();ownAttachments.stop();if(activePeerResolver===peerResolver.resolve)activePeerResolver=null;peerResolver.stop();stopCalls();courier.stop();groupCourier.stop();custody?.groupWake.stop();custody?.wake.stop();directory.stop(); if (activeLookup === directory.refresh) activeLookup = null; if (inspectDirectory ===directory.snapshot) inspectDirectory = null; if(inspectPolling===pollDiagnostics)inspectPolling=null; if (activeSnapshot === runtime.snapshot) {activeSnapshot = null;activeBluetooth=null;readConnectionView=null;inspectContribution=null;inspectWake=null;networkChanges.changed();} custody = null; offMaintenance();maintenance.stop(); unsub(); unlimit(); unbootstrap(); runtime.stop(); } };
 }
 
 // Foreground UI and a headless wake share one transport; each releases only its own lease.

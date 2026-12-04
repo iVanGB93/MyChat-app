@@ -123,3 +123,12 @@ test('failed optional trickle candidate does not tear down established media',as
 });
 
 test('a group leg detaches its senders without stopping room-owned capture',async()=>{const h=harness(false,false,false,true,false,true);await h.hook.startAsOfferer();h.unmount();await settle();assert.equal(h.counts().stopped,0);assert.equal(h.counts().streamsReleased,0);assert.equal(h.counts().released,1);assert.equal(h.counts().closed,0);assert.equal(h.counts().detached,1);});
+
+test('RTC attachment bridge encodes all byte values and exact sliced tails',()=>{
+ const {encodeRtcAttachmentFrame}=require('./helpers/attachment.cjs').load('rtcAxonTransport');
+ const data=Uint8Array.from({length:16389},(_,index)=>(index*97+Math.floor(index/256))&255);
+ for(const size of [0,1,2,3,4,5,256,4096,16382,16383,16384]){
+  const frame=data.subarray(3,3+size);
+  assert.equal(encodeRtcAttachmentFrame(frame),Buffer.from(frame).toString('base64'));
+ }
+});

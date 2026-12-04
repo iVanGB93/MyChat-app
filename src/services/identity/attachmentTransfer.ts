@@ -76,28 +76,36 @@ export function createAttachmentTransfer(d:{
  const confirmationRetry=new Map<string,number>();
  const custodyWait=new Map<string,number>();
  const published=new Set<string>();
+ const publishing=new Map<string,Promise<void>>();
  const storedPublished=new Set<string>();
  const incoming=new Set<string>(),incomingIdleUntil=new Map<string,number>();
  const previewRetryAt=new Map<string,number>();
  const payload=(job:AttachmentJob)=>job.direction==='incoming'&&!job.receipt&&job.cursor<total(job);
  const canSchedule=(job:AttachmentJob)=>!incoming.has(job.digest)&&(!d.incomingLanes||!payload(job)||incoming.size<d.incomingLanes.limit);
- const scheduleAt=(job:AttachmentJob)=>canSchedule(job)?Math.max(job.next,incomingIdleUntil.get(job.digest)??0):Infinity;
+ const streamReceiptDeadline=(job:AttachmentJob)=>job.direction==='outgoing'&&!job.receipt?d.connections.streamReceiptDeadline?.(job)??0:0;
+ const scheduleAt=(job:AttachmentJob)=>canSchedule(job)?Math.max(job.next,incomingIdleUntil.get(job.digest)??0,streamReceiptDeadline(job)):Infinity;
  const routes=()=>attachmentRouteSnapshot(d.connections,!!d.connections.directStream);
  // The worker owns retry clocks; selection receives only this job's observations.
  const routeCooldowns=(job:AttachmentJob,peers:readonly string[])=>new Map(peers.map(peer=>[peer,unavailable.get(job.digest+':'+peer)??0]));
  async function publish(job:AttachmentJob,current:()=>boolean){
-  const key=job.owner+':'+job.direction+':'+job.digest;
+  const key=job.owner+':'+job.direction+':'+job.digest,flightKey=generation+':'+key;
   if(published.has(key))return;
-  await d.completed(job,current);
-  if(!current())return;
-  const {manifest}=job.descriptor,route=job.receipt?.route,custodian=route?.sources[0];
-  if(job.direction==='outgoing'&&custodian&&custodian!==manifest.sender&&job.custodians.includes(custodian)
-   &&isSingleCustodianRoute(route,custodian)){
-   try{d.trial?.(job.owner,{kind:'media-relay-use',reference:trialReference(manifest.sender,manifest.id,manifest.recipient),blocks:total(job)});}
-   catch{/* Trial accounting does not block delivery. */}
-  }
-  if(published.size>=128)published.clear();
-  published.add(key);
+  const existing=publishing.get(flightKey);
+  if(existing)return existing;
+  const work=(async()=>{
+   await d.completed(job,current);
+   if(!current())return;
+   const {manifest}=job.descriptor,route=job.receipt?.route,custodian=route?.sources[0];
+   if(job.direction==='outgoing'&&custodian&&custodian!==manifest.sender&&job.custodians.includes(custodian)
+    &&isSingleCustodianRoute(route,custodian)){
+    try{d.trial?.(job.owner,{kind:'media-relay-use',reference:trialReference(manifest.sender,manifest.id,manifest.recipient),blocks:total(job)});}
+    catch{/* Trial accounting does not block delivery. */}
+   }
+   if(published.size>=128)published.clear();
+   published.add(key);
+  })().finally(()=>publishing.delete(flightKey));
+  publishing.set(flightKey,work);
+  return work;
  }
 
  // Custody publication is durable and idempotent. Polling a held file must not
@@ -127,6 +135,24 @@ export function createAttachmentTransfer(d:{
   async function save(patch:Partial<AttachmentJob>){
    const next={...job,...patch,revision:job.revision+1};if(!current()||!await d.storage.jobs.save(next,job.revision,current))throw Error('Attachment job changed');job=next;
   }
+  async function confirmIncoming(receipt:NonNullable<AttachmentJob['receipt']>,fresh=false){
+   await publish(job,current);if(!await live())return;
+   const pending=job.custodians.filter(p=>!job.acknowledged.includes(p));
+   if(!pending.length){await save({phase:'complete',next:0});return;}
+   const connected=d.connections.peers();
+   // A successful local verification supersedes backoff from a failed byte request.
+   const relay=selectAttachmentReceiptPeer(pending,connected,d.now(),fresh?new Map():routeCooldowns(job,connected));if(!relay)return;
+   if(job.relay!==relay)await save({relay});
+   const r=await request(relay,relay===manifest.sender?'direct-receipt':'receipt',job,{receipt});if(!await live())return;
+   if(r.status!=='completed')throw Error('Attachment receipt not accepted');
+   // Direct delivery may win after the sender deposited only part of the file.
+   // Learn those custodians from the authenticated sender's receipt response;
+   // they still need the recipient-signed receipt to release their copies.
+   const prior=relay===manifest.sender&&Array.isArray(r.custodians)?r.custodians.filter((p:unknown)=>validAccountId(p)&&p!==job.owner).slice(0,9):[];
+   const custodians=[...new Set<string>([...job.custodians,...prior])];
+   if(custodians.length>10)throw Error('Too many attachment sources');
+   const acknowledged=[...job.acknowledged,relay];await save({custodians,acknowledged,phase:custodians.every(p=>acknowledged.includes(p))?'complete':'confirming',next:0,failures:0});
+  }
   try{
    if(!await live())return;
    if(manifest.expires<=d.now()){await save({phase:'expired'});return;}
@@ -139,7 +165,7 @@ export function createAttachmentTransfer(d:{
     if(!recipient||!verifyAttachmentReceipt(job.receipt,manifest,recipient,d.now())||!await live())return;
     await publish(job,current);if(await live())await save({phase:'complete',next:0});return;
    }
-   if(job.direction==='outgoing'&&d.connections.sendingStream?.(job))return;
+   if(job.direction==='outgoing'&&(d.connections.sendingStream?.(job)||streamReceiptDeadline(job)>d.now()))return;
    if(job.direction==='outgoing'&&job.phase==='queued'&&!job.custodians.length&&d.connections.peers().includes(peer)){
     // A ready recipient pulls over authenticated DTLS, or encrypted blocks if
     // that stream is unavailable. The status response itself grants no access.
@@ -155,7 +181,7 @@ export function createAttachmentTransfer(d:{
      if(d.now()<directWaiting.get(job.digest)!){await save({next:Math.min(d.now()+2000,directWaiting.get(job.digest)!)});return;}
     }
     // Give the encrypted descriptor time to reach a connected recipient before creating custody.
-    if(response&&!job.custodians.length&&job.cursor===0){
+    if((response||d.connections.canSendDirectStream?.(job))&&!job.custodians.length&&job.cursor===0){
      if(!directWaiting.has(job.digest)){if(directWaiting.size>=128)directWaiting.clear();directWaiting.set(job.digest,d.now()+3000);}
      if(d.now()<directWaiting.get(job.digest)!){await save({next:d.now()+500});return;}
     }
@@ -176,21 +202,7 @@ export function createAttachmentTransfer(d:{
    if(job.direction==='incoming'&&job.receipt){
     const recipient=await d.record(manifest.recipient);
     if(!recipient||!verifyAttachmentReceipt(job.receipt,manifest,recipient,d.now())||!await live())return;
-    await publish(job,current);if(!await live())return;
-    const pending=job.custodians.filter(p=>!job.acknowledged.includes(p));
-    if(!pending.length){await save({phase:'complete',next:0});return;}
-    const connected=d.connections.peers();
-    const relay=selectAttachmentReceiptPeer(pending,connected,d.now(),routeCooldowns(job,connected));if(!relay)return;
-    if(job.relay!==relay)await save({relay});
-    const r=await request(relay,relay===manifest.sender?'direct-receipt':'receipt',job,{receipt:job.receipt});if(!await live())return;
-    if(r.status!=='completed')throw Error('Attachment receipt not accepted');
-    // Direct delivery may win after the sender deposited only part of the file.
-    // Learn those custodians from the authenticated sender's receipt response;
-    // they still need the recipient-signed receipt to release their copies.
-    const prior=relay===manifest.sender&&Array.isArray(r.custodians)?r.custodians.filter((p:unknown)=>validAccountId(p)&&p!==job.owner).slice(0,9):[];
-    const custodians=[...new Set<string>([...job.custodians,...prior])];
-    if(custodians.length>10)throw Error('Too many attachment sources');
-    const acknowledged=[...job.acknowledged,relay];await save({custodians,acknowledged,phase:custodians.every(p=>acknowledged.includes(p))?'complete':'confirming',next:0,failures:0});return;
+    return await confirmIncoming(job.receipt);
    }
    if(job.direction==='incoming'&&!job.receipt&&d.storage.files.reuseFile){
     const reused=await d.storage.files.reuseFile(job,current);if(!await live())return;
@@ -203,7 +215,7 @@ export function createAttachmentTransfer(d:{
      const custodians=[...new Set([manifest.sender,...job.custodians])];
      if(custodians.length>10)throw Error('Too many attachment sources');
      await save({receipt,custodians,cursor:total(job),phase:'confirming',next:0,failures:0});
-     await publish(job,current);return;
+     return await confirmIncoming(receipt,true);
     }
    }
    // Selection uses one current observation. Retry deadlines and durable route
@@ -264,7 +276,12 @@ export function createAttachmentTransfer(d:{
      if(d.connections.bulkRequest&&attachmentBlockRoute(routes(),relay,'outgoing')){
       const start=job.cursor,negotiated=1;
       if(!Number.isSafeInteger(negotiated)||negotiated<1||negotiated>ATTACHMENT_BATCH_CHUNKS)throw Error('Invalid upload batch size');
-      const count=Math.min(negotiated,total(job)-start),chunks:AttachmentChunk[]=d.storage.files.readChunks?await d.storage.files.readChunks(job,start,count):[];
+      const count=Math.min(negotiated,total(job)-start);
+      let preempted=false;
+      const continueRead=()=>{preempted ||= d.connections.sendingStream?.(job)===true||streamReceiptDeadline(job)>d.now();return !preempted;};
+      let chunks:AttachmentChunk[];
+      try{chunks=d.storage.files.readChunks?await d.storage.files.readChunks(job,start,count,'custody',continueRead):[];}
+      catch(error){if(preempted)return;throw error;}
       for(let n=0;!d.storage.files.readChunks&&n<count;n++){
        if(!await live()||manifest.expires<=d.now())return;
        chunks.push(await d.storage.files.readChunk(job,start+n));
@@ -410,10 +427,9 @@ export function createAttachmentTransfer(d:{
     if(!recipient||!verifyAttachmentReceipt(receipt,manifest,recipient,d.now())||!await live())return;
     const sources=job.receivedSources??[],relays=sources.filter(p=>p!==manifest.sender);
     const delivery:DeliveryEvidence|undefined=sources.length?{version:1,scope:'payload',method:relays.length?(sources.includes(manifest.sender)?'mixed':'custody'):'peer',relays,at:d.now(),partial:job.sourceCoverage!==true}:undefined;
-    await save({receipt,phase:'confirming',...(delivery?{delivery}:{})});
-    // Persist the verified receipt before publishing. Remote receipt cleanup
-    // remains resumable and does not delay showing the locally verified file.
-    if(await live())await publish(job,current);
+    await save({receipt,phase:'confirming',next:0,...(delivery?{delivery}:{})});
+    // Publish the verified local file before attempting remote acknowledgement.
+    await confirmIncoming(receipt,true);
    }
   }catch(error){
    if(!await live())return;
@@ -459,7 +475,8 @@ export function createAttachmentTransfer(d:{
     }
     if(input.operation==='direct-stream'){
      const wss=input.transport==='wss-v1'&&typeof input.id==='string'&&/^[a-f0-9]{64}$/.test(input.id);
-     if(Object.keys(input).sort().join(',')!==(wss?'digest,id,operation,transport,version':'digest,operation,version')||!d.connections.serveStream)return reply('unavailable');
+     const wideRtc=input.transport==='rtc-v2';
+     if(Object.keys(input).sort().join(',')!==(wss?'digest,id,operation,transport,version':wideRtc?'digest,operation,transport,version':'digest,operation,version')||!d.connections.serveStream)return reply('unavailable');
      const fingerprint=attachmentDescriptorFingerprint(job.descriptor);
      const live=async()=>{
       if(!current()||m.expires<=d.now()||d.device()!==m.senderDevice)return false;
@@ -467,11 +484,11 @@ export function createAttachmentTransfer(d:{
       return current()&&!!saved&&!['cancelled','expired'].includes(saved.phase)&&
        attachmentDescriptorFingerprint(saved.descriptor)===fingerprint&&(d.allowedJob?.(saved)??true);
      };
-     return await live()&&await d.connections.serveStream(job,live,wss?input.id:undefined)?reply('streaming'):reply('unavailable');
+     return await live()&&await d.connections.serveStream(job,live,wss?input.id:undefined,wideRtc)?reply('streaming'):reply('unavailable');
     }
     if(bulk){
      if(!validAttachmentRange(m,input.index,input.count))return reply('rejected');
-     const chunks:AttachmentChunk[]=d.storage.files.readChunks?await d.storage.files.readChunks(job,input.index,input.count):[];
+     const chunks:AttachmentChunk[]=d.storage.files.readChunks?await d.storage.files.readChunks(job,input.index,input.count,'peer'):[];
      if(d.storage.files.readChunks&&chunks.length!==input.count)return reply('unavailable');
      for(let offset=0;!d.storage.files.readChunks&&offset<input.count;offset++){
       if(!current()||m.expires<=d.now())return reply('unavailable');
@@ -497,7 +514,14 @@ export function createAttachmentTransfer(d:{
       ||attachmentDescriptorFingerprint(latest.descriptor)!==fingerprint)return reply('unavailable');
      if(latest.receipt)return reply('completed',{custodians:latest.custodians.slice(0,9)});
      const delivery=receiptDeliveryEvidence(input.receipt,m.sender,d.now(),relayedReceipt?peer.account:undefined);
-     if(await d.storage.jobs.save({...latest,revision:latest.revision+1,receipt:input.receipt,delivery,next:0},latest.revision,current))return reply('completed',{custodians:latest.custodians.slice(0,9)});
+     const checkpoint:AttachmentJob={...latest,revision:latest.revision+1,receipt:input.receipt,delivery,next:0};
+     if(await d.storage.jobs.save(checkpoint,latest.revision,current)){
+      // A durable receipt can update the local chat while the queue is still
+      // waiting on a different network step. The worker still owns retirement.
+      const canPublish=()=>!stopped&&generation===epoch&&d.owner()===owner&&d.allowed(m.recipient)&&(d.allowedJob?.(checkpoint)??true);
+      void publish(checkpoint,canPublish).catch(()=>{});
+      return reply('completed',{custodians:latest.custodians.slice(0,9)});
+     }
      const refreshed=await d.storage.jobs.get(owner,input.digest);if(!refreshed)return reply('unavailable');latest=refreshed;
     }
     return reply('unavailable');

@@ -2,7 +2,7 @@ import {t,languageSnapshot} from '../../localization/language';
 import MediaTransferInfo from '../../components/chat/MediaTransferInfo';
 import MessageReactionInfo from '../../components/chat/MessageReactionInfo';
 import {Chrome} from '../../theme';
-import {MessageStatusTimes} from '../../components/chat/MessageStatusTimes';
+import {MessageRouteDetails} from '../../components/chat/MessageRouteDetails';
 import React,{useMemo} from 'react';
 import {ScrollView,Text,View} from 'react-native';
 import {Ionicons} from '@expo/vector-icons';
@@ -32,10 +32,10 @@ export default function RootGroupMessageInfo({route}:NativeStackScreenProps<Root
    {!!info.recipients.length&&<Text style={{color:colors.textSecondary}}>{info.pending} {t("pending ·")}{info.stored} {t("stored on Axonic network ·")}{info.delivered-info.read} {t("delivered (not read) ·")}{info.read} {t("read")}{' '}{info.cancelled?` · ${info.cancelled} canceled by reset`:''}</Text>}
   </View>
 
-  {!info.recipients.length&&<View style={{gap:8}}><Text style={{color:colors.primary,fontSize:18,fontWeight:'700'}}>{deliveryStatusLabel(info.status)}</Text><Text style={{color:colors.textSecondary}}>{info.description}</Text><MediaTransferInfo message={info.message} now={now}/><MessageStatusTimes message={info.message} now={now} owner={owner} name={name}/></View>}
+  {!info.recipients.length&&<View style={{gap:8}}><Text style={{color:colors.primary,fontSize:18,fontWeight:'700'}}>{deliveryStatusLabel(info.status)}</Text><Text style={{color:colors.textSecondary}}>{info.description}</Text><MediaTransferInfo message={info.message} now={now}/><MessageRouteDetails message={info.message} now={now} owner={owner} name={name}/></View>}
   {!!info.recipients.length&&<Text accessibilityRole="header" style={{color:colors.text,fontWeight:'700'}}>{t("Recipients")}</Text>}
   {info.recipients.map(r=><View key={r.peer} style={{padding:16,borderRadius:Chrome.cardRadius,borderWidth:1,borderColor:colors.neonBorder,backgroundColor:colors.surface,flexDirection:'row',alignItems:'center',gap:12}}>
-   <View style={{flex:1}}><Text style={{color:colors.text,fontWeight:'600'}}>{name(r.peer)}</Text><Text style={{color:colors.textSecondary,marginTop:4}}>{deliveryStatusLabel(r.status)}</Text><Text style={{color:colors.textSecondary,marginTop:4}}>{r.description}</Text><MediaTransferInfo message={r.message} now={now}/><MessageStatusTimes message={r.message} now={now} owner={owner} name={name}/></View>
+   <View style={{flex:1}}><Text style={{color:colors.text,fontWeight:'600'}}>{name(r.peer)}</Text><Text style={{color:colors.textSecondary,marginTop:4}}>{deliveryStatusLabel(r.status)}</Text><Text style={{color:colors.textSecondary,marginTop:4}}>{r.description}</Text><MediaTransferInfo message={r.message} now={now}/><MessageRouteDetails message={r.message} now={now} owner={owner} name={name}/></View>
    <Ionicons accessibilityLabel={deliveryStatusLabel(r.status)} name={deliveryStatusIcon(r.status)} size={22} color={r.status==='read'?colors.checkBlue:colors.textSecondary}/>
   </View>)}</>:<Text style={{color:colors.textSecondary}}>{t("Message information is unavailable on this device.")}</Text>}
  </ScrollView>;

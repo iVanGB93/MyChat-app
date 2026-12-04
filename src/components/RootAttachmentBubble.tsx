@@ -15,7 +15,7 @@ import type {LocalChatMedia} from '../modules/storage';
 import {hasConfirmedDelivery,type RootChatMessage} from '../modules/messaging';
 import MediaViewer from './chat/MediaViewer';
 import {chatMediaKind} from './chat/useChatMediaViewer';
-import {messageBubbleStyles as styles,mediaPreviewStyle,type ChatMediaSize} from './chat/message-bubble-styles';
+import {messageBubbleStyles as styles,mediaPreviewStyle,mediaPreviewWidth,type ChatMediaSize} from './chat/message-bubble-styles';
 import {Ionicons} from '@expo/vector-icons';
 import {useReceivingProgress} from '../modules/ui/transferState';
 import {outgoingMediaStatus} from '../utils/outgoing-media-status';
@@ -25,6 +25,7 @@ import {useLocalVideoThumbnail} from './chat/useLocalVideoThumbnail';
 export default function RootAttachmentBubble({message,media,progress:initialProgress,showSize=false,onError,onLongPress,audioFooter,onMedia,voiceKey,nextVoice,mediaSize,onMediaSize}:{message:RootChatMessage;media:LocalChatMedia;progress?:{phase:string;cursor:number;bytes:number;failures:number;canPause:boolean};showSize?:boolean;audioFooter?:React.ReactNode;onLongPress?(event:GestureResponderEvent):void;onError(error:string):void;onMedia?(message:RootChatMessage):void;voiceKey?:string;nextVoice?:string;mediaSize?:ChatMediaSize;onMediaSize?(size:ChatMediaSize):void}){
  const [preview,setPreview]=useState(false),[mediaPreview,setMediaPreview]=useState(false);
  const [failedPreview,setFailedPreview]=useState<string|null>(null);
+ const [failedPhoto,setFailedPhoto]=useState<string|null>(null);
  const {colors,isDark}=useTheme(),owner=localAccount.status().account;
  const {fileKey:digest,bytes}=media;
  const transfer=useMemo(()=>attachmentTransferPresentation(message),[message]);
@@ -57,7 +58,11 @@ export default function RootAttachmentBubble({message,media,progress:initialProg
  const savedPreview=thumbnail!==failedPreview?thumbnail:null;
  const frame=useLocalVideoThumbnail(owner,ready&&video&&!savedPreview?digest:undefined);
  const shape=media.preview??mediaSize;
- const previewImage=savedPreview??(image?file?.uri:frame.uri);
+ const localPhoto=image&&file?.uri!==failedPhoto?file?.uri:undefined;
+ const undersized=media.preview&&media.preview.width<mediaPreviewWidth(media.preview);
+ // Tiny network previews help before delivery. Once the photo is local, let
+ // the image decoder downscale it to the bubble instead of stretching a preview.
+ const previewImage=(undersized?localPhoto:undefined)??savedPreview??localPhoto??frame.uri;
  const framedPreview=!sticker&&(image||video)&&!!(shape||previewImage||ready);
  const fileRow=!audio&&!sticker&&!framedPreview;
  const showTransferHint=(!sticker||!transfer)&&!ready&&!fileRow;
@@ -66,7 +71,7 @@ export default function RootAttachmentBubble({message,media,progress:initialProg
  return <View style={{gap:8}}>
   {framedPreview?<Pressable accessibilityRole="button" accessibilityLabel={t(video?"Play video":motion?"View motion photo":"View photo")} onPress={showMedia} onLongPress={onLongPress} style={[video?styles.videoBubble:styles.imageBubble,previewStyle,{overflow:'hidden',backgroundColor:colors.surface,alignItems:'center',justifyContent:'center'}]}>
    {previewImage?<Image source={{uri:previewImage}} recyclingKey={previewImage} allowDownscaling contentFit="contain" cachePolicy="memory"
-    onError={savedPreview?()=>setFailedPreview(savedPreview):undefined}
+    onError={previewImage===savedPreview?()=>setFailedPreview(savedPreview):previewImage===localPhoto?()=>setFailedPhoto(localPhoto??null):undefined}
     onLoad={!shape&&onMediaSize?({source:{width,height}})=>{
      if(Number.isFinite(width)&&Number.isFinite(height)&&width>0&&height>0)onMediaSize({width,height});
     }:undefined}

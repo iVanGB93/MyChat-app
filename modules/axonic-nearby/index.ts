@@ -45,6 +45,7 @@ interface NearbyModule {
   axonEnableWssBulkAttachments?(id:string):void;
   axonConnect?(host: string, port: number): Promise<string>;
   axonWssConnect?(host: string, account: string): Promise<string>;
+  axonWssConnectWithCertificate?(host:string, account:string, certificate:string):Promise<string>;
   axonRead?(id: string): Promise<string>;
   axonReadPacket?(id:string):Promise<string|Uint8Array>;
   axonWriteBinary?(id:string,bytes:Uint8Array):Promise<boolean>;

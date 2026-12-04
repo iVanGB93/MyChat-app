@@ -3,14 +3,25 @@ package expo.modules.axonicnearby
 import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.SystemClock
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.common.LifecycleState
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.Promise
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManagerFactory
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadPoolExecutor
@@ -20,8 +31,37 @@ import java.util.concurrent.TimeUnit
  * LAN TXT identity is a claim, not authentication. */
 class AxonicNearbyModule : Module() {
   private val axons = AxonSockets()
+  private val bluetooth = AxonBluetooth()
+  @Volatile private var bluetoothEpoch = 0L
+  private fun bluetoothForeground() =
+    (appContext.reactContext as? ReactContext)?.lifecycleState == LifecycleState.RESUMED &&
+      appContext.currentActivity != null
   private val attachmentWorkers = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(1))
   private var axonLan: AxonLan? = null
+  private var wifiObserver: Pair<ConnectivityManager,ConnectivityManager.NetworkCallback>? = null
+  private fun observeWifi() {
+    if (wifiObserver != null) return
+    val context = appContext.reactContext ?: return
+    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
+    var last = axonWifiLink(manager)
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      private fun changed() {
+        val next = axonWifiLink(manager)
+        if (last == next) return
+        last = next
+        context.mainExecutor.execute { runCatching { sendEvent("axonLanChanged", emptyMap<String, Any>()) } }
+      }
+      override fun onAvailable(network: Network) = changed()
+      override fun onLost(network: Network) = changed()
+      override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = changed()
+    }
+    manager.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), callback)
+    wifiObserver = manager to callback
+  }
+  private fun stopWifiObserver() {
+    wifiObserver?.let { (manager, callback) -> runCatching { manager.unregisterNetworkCallback(callback) } }
+    wifiObserver = null
+  }
   private val foregroundGate = AxonForegroundGate()
   private var backgroundClose: java.util.concurrent.ScheduledFuture<*>? = null
   private var callSetupUntil = 0L
@@ -47,6 +87,45 @@ class AxonicNearbyModule : Module() {
     try { axonWorkers.execute {
       try { promise.resolve(work()) } catch (error: Exception) { promise.reject("AXON_TRANSPORT", "Axon transport unavailable", error) }
     } } catch (error: Exception) { promise.reject("AXON_CAPACITY", "Axon transport busy", error) }
+  }
+  private fun peerSocketFactory(pem: String?): javax.net.SocketFactory {
+    if (pem == null) return SSLSocketFactory.getDefault()
+    require(pem.length in 1..4096)
+    val certificates = CertificateFactory.getInstance("X.509").generateCertificates(pem.byteInputStream())
+    val certificate = certificates.single() as X509Certificate
+    certificate.checkValidity()
+    require(certificate.basicConstraints >= 0) { "Axon trust anchor must be a CA certificate" }
+    val anchors = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+      load(null)
+      setCertificateEntry("axon", certificate)
+    }
+    val managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(anchors) }
+    val tls = SSLContext.getInstance("TLS").apply { init(null, managers.trustManagers, null) }
+    return tls.socketFactory
+  }
+
+  private fun openWebSocket(host: String, account: String, pem: String?, promise: Promise) {
+    var socket: Socket? = null
+    try {
+      // This locator is checked by TLS. The shared protocol also checks the expected Axonic peer.
+      require(host.length <= 253 && host.split('.').all { it.matches(Regex("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")) } && account.matches(Regex("axonic:1:[0-9a-f]{64}")))
+      val factory = peerSocketFactory(pem)
+      val id = synchronized(this@AxonicNearbyModule) {
+        check(transportAllowed()) { "Axon transport requires an active app" }
+        val connection = factory.createSocket()
+        socket = connection
+        axons.reserve(connection, true)
+      }
+      try {
+        axonWorkers.execute {
+          try { axons.connectWebSocket(id, host, account); promise.resolve(id) }
+          catch (error: Exception) { axons.close(id); promise.reject("AXON_CONNECT", "Internet axon connection failed", error) }
+        }
+      } catch (error: Exception) { axons.close(id); throw error }
+    } catch (error: Exception) {
+      runCatching { socket?.close() }
+      promise.reject("AXON_CONNECT", "Internet axon connection failed", error)
+    }
   }
   override fun definition() = ModuleDefinition {
     Name("AxonicNearby")
@@ -86,7 +165,12 @@ class AxonicNearbyModule : Module() {
       )
     }
     Events("axonLanChanged")
+    OnStartObserving("axonLanChanged") { synchronized(this@AxonicNearbyModule) { runCatching { observeWifi() } } }
+    OnStopObserving("axonLanChanged") { synchronized(this@AxonicNearbyModule) { stopWifiObserver() } }
     Function("axonLanEvents") { true }
+    Function("axonLanAvailable") {
+      appContext.reactContext?.getSystemService(ConnectivityManager::class.java)?.let { axonWifiLink(it)!=null }
+    }
     // Aggregate process clocks only. Deltas distinguish sleep from elapsed
     // callbacks; process CPU covers all threads, not one message or recovery.
     Function("axonClockSnapshot") {
@@ -163,6 +247,23 @@ class AxonicNearbyModule : Module() {
       axonWork(promise) { own?.accept() }
     }
     Function("axonClaim") { id: String -> axons.claim(id) }
+    AsyncFunction("axonBluetoothPaired") { bluetooth.paired(requireNotNull(appContext.reactContext)) }
+    AsyncFunction("axonBluetoothListen") { synchronized(this@AxonicNearbyModule) {
+      check(bluetoothForeground()) { "Open Axonic to use Bluetooth" }
+      bluetooth.listen(requireNotNull(appContext.reactContext))
+    } }
+    AsyncFunction("axonBluetoothAccept") { promise: Promise -> axonWork(promise) { bluetooth.accept() } }
+    AsyncFunction("axonBluetoothConnect") { address: String, promise: Promise ->
+      val context = requireNotNull(appContext.reactContext)
+      val epoch = bluetoothEpoch
+      axonWork(promise) {
+        bluetooth.connect(context, address) { bluetoothForeground() && epoch == bluetoothEpoch }
+      }
+    }
+    AsyncFunction("axonBluetoothRead") { id: String, promise: Promise -> axonWork(promise) { bluetooth.read(id) } }
+    AsyncFunction("axonBluetoothWrite") { id: String, raw: String, promise: Promise -> axonWork(promise) { bluetooth.write(id, raw) } }
+    Function("axonBluetoothClose") { id: String -> bluetooth.close(id) }
+    Function("axonBluetoothStop") { synchronized(this@AxonicNearbyModule) { bluetoothEpoch++; bluetooth.stop() } }
     Function("axonEnableMediaLane") { id: String -> axons.enableMediaLane(id) }
     Function("axonEnableBulkAttachments") { id: String -> axons.enableBulkAttachments(id) }
     Function("axonEnableWssBulkAttachments") { id: String -> axons.enableWssBulkAttachments(id) }
@@ -203,26 +304,10 @@ class AxonicNearbyModule : Module() {
       } catch (error: Exception) { runCatching { socket.close() }; promise.reject("AXON_CONNECT", "Axon connection unavailable", error) }
     }
     AsyncFunction("axonWssConnect") { host: String, account: String, promise: Promise ->
-      var socket: java.net.Socket? = null
-      var id: String? = null
-      try {
-        synchronized(this@AxonicNearbyModule) {
-          val context = requireNotNull(appContext.reactContext)
-          check(transportAllowed()) { "Axon transport requires an active app" }
-          // The host is a TLS locator. Shared crypto verifies the expected Axonic identity.
-          require(host.length <= 253 && host.split('.').all { it.matches(Regex("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")) } && account.matches(Regex("axonic:1:[0-9a-f]{64}")))
-          socket = javax.net.ssl.SSLSocketFactory.getDefault().createSocket()
-          id = axons.reserve(socket!!, true)
-        }
-        val key = id!!
-        axonWorkers.execute {
-          try { axons.connectWebSocket(key, host, account); promise.resolve(key) }
-          catch (error: Exception) { axons.close(key); promise.reject("AXON_CONNECT", "Internet axon connection failed", error) }
-        }
-      } catch (error: Exception) {
-        id?.let { axons.close(it) }; runCatching { socket?.close() }
-        promise.reject("AXON_CONNECT", "Internet axon connection failed", error)
-      }
+      openWebSocket(host, account, null, promise)
+    }
+    AsyncFunction("axonWssConnectWithCertificate") { host: String, account: String, certificate: String, promise: Promise ->
+      openWebSocket(host, account, certificate, promise)
     }
     AsyncFunction("axonRead") { id: String, promise: Promise -> axonWork(promise) { axons.read(id) } }
     AsyncFunction("axonReadPacket") { id: String, promise: Promise -> axonWork(promise) { axons.readPacket(id) } }
@@ -303,6 +388,7 @@ class AxonicNearbyModule : Module() {
       appContext.reactContext?.let { AttachmentUploadJob.resume(it) }; foregroundGate.resume(); backgroundClose?.cancel(false); backgroundClose = null
     } }
     OnActivityEntersBackground { synchronized(this@AxonicNearbyModule) {
+      bluetoothEpoch++; bluetooth.stop()
       appContext.reactContext?.let { AttachmentUploadJob.pause(it) }
       val delay = foregroundGate.pause(SystemClock.elapsedRealtime())
       backgroundClose?.cancel(false)
@@ -310,6 +396,6 @@ class AxonicNearbyModule : Module() {
         if (!transportAllowed()) closeBackgroundAxons()
       } }, delay, TimeUnit.MILLISECONDS)
     } }
-    OnDestroy { synchronized(this@AxonicNearbyModule) { foregroundGate.destroy(); backgroundClose?.cancel(false); backgroundClose = null; axonLan?.stop(); axonLan = null; axons.destroy(); wakeTimer.shutdownNow(); axonWorkers.shutdownNow(); attachmentWorkers.shutdownNow() } }
+    OnDestroy { synchronized(this@AxonicNearbyModule) { stopWifiObserver(); bluetoothEpoch++; bluetooth.destroy(); foregroundGate.destroy(); backgroundClose?.cancel(false); backgroundClose = null; axonLan?.stop(); axonLan = null; axons.destroy(); wakeTimer.shutdownNow(); axonWorkers.shutdownNow(); attachmentWorkers.shutdownNow() } }
   }
 }

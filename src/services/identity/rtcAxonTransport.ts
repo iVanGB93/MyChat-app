@@ -23,6 +23,24 @@ export interface AxonPeerConnection {
   close(): void;
 }
 const LABEL = 'axonic-identity-v1';
+const STREAM_V1='axonic-stream-v1',STREAM_V2='axonic-stream-v2';
+const BASE64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+let base64Pairs:string[]|undefined;
+/** Encode the exact Uint8Array slice for the existing Android binary bridge. */
+export function encodeRtcAttachmentFrame(bytes:Uint8Array):string{
+ const pairs=base64Pairs??=Array.from({length:4096},(_,n)=>BASE64[n>>>6]+BASE64[n&63]);
+ const end=bytes.length-bytes.length%3;
+ let encoded='';
+ for(let i=0;i<end;i+=3){
+  const bits=(bytes[i]<<16)|(bytes[i+1]<<8)|bytes[i+2];
+  encoded+=pairs[bits>>>12]+pairs[bits&4095];
+ }
+ if(end===bytes.length)return encoded;
+ const first=bytes[end],second=bytes[end+1]??0;
+ return encoded+BASE64[first>>>2]+BASE64[((first&3)<<4)|(second>>>4)]
+  +(end+1===bytes.length?'=':BASE64[(second&15)<<2])+'=';
+}
+
 let diagnosticSequence = 0;
 const restartParent = (sdp: string) => /^a=x-axonic-restart:([0-9a-f]{64})\r?$/m.exec(sdp)?.[1];
 const fingerprints = (sdp: string) => [...new Set(sdp.split(/\r?\n/).filter(l => l.startsWith('a=fingerprint:')).map(l => l.toUpperCase()))].sort().join('\n');
@@ -61,8 +79,10 @@ export function validAxonSdp(sdp: string, retainedMedia=false) {
 }
 export function createRtcAxonTransport(d: {
   mediaLane?:boolean;
+  wideAttachmentFrames?:boolean;
   authenticated?(channel: Channel):void;
   streamCredit?(channel:Channel,value:number,authorize:boolean):Promise<boolean>;
+  sendAttachmentBinary?(channel:Channel,base64:string):void;
   account(): string | null; now(): number; random(): Promise<string>;
   createConnection(): AxonPeerConnection;
   /** Native clock for bounded background work where React Native timers can pause. */
@@ -71,7 +91,7 @@ export function createRtcAxonTransport(d: {
   send(via: string, raw: string): boolean;
   accept(candidate: NeuronCandidate, wire: AxonWire): boolean;
 }) {
-  type Entry = { account: string; session: string; via: string; stop(): void; answer(s: AxonSignal): Promise<void>; restart(s: AxonSignal): Promise<void>; open(): boolean;diagnostics():{initiator:boolean;answered:boolean;state:string;call:boolean;nativeConnectionId?:number};borrow(device:string,id:string):SharedRtcCallLease|null;canStream(device:string):boolean;stream(device:string):RtcAttachmentLane };
+  type Entry = { account: string; session: string; via: string; stop(): void; answer(s: AxonSignal): Promise<void>; restart(s: AxonSignal): Promise<void>; open(): boolean;diagnostics():{initiator:boolean;answered:boolean;state:string;call:boolean;nativeConnectionId?:number};borrow(device:string,id:string):SharedRtcCallLease|null;canStream(device:string):boolean;stream(device:string,wideRtc?:boolean):RtcAttachmentLane };
   const entries = new Map<string, Entry>();
   let incomingStream:((account:string,device:string,lane:RtcAttachmentLane)=>boolean)|undefined;
   let epoch = 0;
@@ -141,8 +161,11 @@ export function createRtcAxonTransport(d: {
       });
       flush();
     }
+    function allowsStream(label:string){return label===STREAM_V1||(d.wideAttachmentFrames===true&&label===STREAM_V2);}
     function adoptStream(c:Channel):RtcAttachmentLane {
-      if(dead||!authenticated||!d.streamCredit||!remoteDevice||streamLane||c.label!=='axonic-stream-v1'){
+      // Android's incoming channel event exposes the label but leaves protocol empty.
+      // The authenticated request pins the allowed frame size for this label.
+      if(dead||!authenticated||!d.streamCredit||!remoteDevice||streamLane||!allowsStream(c.label)){
         c.close();throw Error('RTC stream unavailable');
       }
       let ended=false,onMessage:((data:unknown)=>void)|undefined,onClosed:(()=>void)|undefined;
@@ -150,9 +173,15 @@ export function createRtcAxonTransport(d: {
       const ready=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});void ready.catch(()=>{});
       const timeout=setTimeout(()=>lane.close(),5000);
       const lane:RtcAttachmentLane={
+        frameBytes:c.label===STREAM_V2?32768:16384,
         live:()=>!ended&&!dead&&authenticated&&d.account()===ownAccount&&c.readyState==='open',
         ready:()=>ready,
-        send(data){if(!lane.live()||c.bufferedAmount>262144)throw Error('RTC stream queue unavailable');c.send(data);},
+        send(data){
+          if(!lane.live()||c.bufferedAmount>262144)throw Error('RTC stream queue unavailable');
+          if(typeof data!=='string'&&d.sendAttachmentBinary&&typeof c._peerConnectionId==='number'&&typeof c._reactTag==='string'){
+            d.sendAttachmentBinary(c,encodeRtcAttachmentFrame(data));
+          }else c.send(data);
+        },
         close(){if(ended)return;ended=true;clearTimeout(timeout);if(streamLane===lane)streamLane=null;reject(Error('RTC stream closed'));try{c.close();}finally{onClosed?.();}},
         async credit(value,authorize){if(!lane.live()||!await d.streamCredit!(c,value,authorize)||!lane.live())throw Error('Native stream admission refused');},
         listen(message,closed){if(onMessage)throw Error('Stream already owned');onMessage=message;onClosed=closed;if(ended)closed();},
@@ -166,12 +195,12 @@ export function createRtcAxonTransport(d: {
       if(callLease?.current()&&e.channel.label===callLease.channelLabel)return;
       // A separate channel must not replace the authenticated identity wire or
       // tear it down. Only the explicitly admitted attachment lane is supported.
-      if (authenticated && e.channel.label !== 'axonic-stream-v1') {
+      if (authenticated && !allowsStream(e.channel.label)) {
         try { e.channel.close(); } catch { /* Keep the established wire alive. */ }
         trace('extra-channel-rejected');
         return;
       }
-      if(e.channel.label==='axonic-stream-v1'){
+      if(allowsStream(e.channel.label)){
         try{const lane=adoptStream(e.channel);if(!incomingStream?.(account,remoteDevice!,lane))lane.close();}catch{e.channel.close();}return;
       }
       if (initiator) { e.channel.close(); stop('extra-channel'); } else attach(e.channel);
@@ -265,7 +294,11 @@ export function createRtcAxonTransport(d: {
       },
       canStream:device=>!dead&&authenticated&&pc.connectionState==='connected'&&channel?.readyState==='open'
         &&!!d.streamCredit&&remoteDevice===device&&!streamLane&&d.account()===ownAccount,
-      stream(device){if(!entry.canStream(device))throw Error('RTC stream unavailable');return adoptStream(pc.createDataChannel('axonic-stream-v1',{ordered:true,protocol:'axonic-stream-v1'}));},
+      stream(device,wideRtc){
+        if(!entry.canStream(device)||wideRtc&&!d.wideAttachmentFrames)throw Error('RTC stream unavailable');
+        const label=wideRtc?STREAM_V2:STREAM_V1;
+        return adoptStream(pc.createDataChannel(label,{ordered:true,protocol:label}));
+      },
       async answer(signal) {
         if (dead || !initiator || answered || !validAxonSdp(signal.sdp,restarting&&retainedMedia)) return;
         if(restarting && (restartParent(signal.sdp)!==restartBinding || !sameRemote(signal)))return;
@@ -299,7 +332,7 @@ export function createRtcAxonTransport(d: {
   return {
     borrowCall:(account:string,device:string,id:string)=>entries.get(account)?.borrow(device,id)??null,
     canStream:(account:string,device:string)=>entries.get(account)?.canStream(device)??false,
-    openStream:(account:string,device:string)=>{const entry=entries.get(account);if(!entry)throw Error('RTC peer unavailable');return entry.stream(device);},
+    openStream:(account:string,device:string,wideRtc?:boolean)=>{const entry=entries.get(account);if(!entry)throw Error('RTC peer unavailable');return entry.stream(device,wideRtc);},
     listenStreams(handler:(account:string,device:string,lane:RtcAttachmentLane)=>boolean){incomingStream=handler;return ()=>{if(incomingStream===handler)incomingStream=undefined;};},
     async connect(candidate: NeuronCandidate, context: ConnectionContext): Promise<AxonWire> {
       const own = d.account(), generation = epoch;

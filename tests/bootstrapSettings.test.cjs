@@ -14,11 +14,13 @@ new Function('exports','require','URL',transportSource)(transport,()=>({
   openNativeWire:(_native,_context,connect)=>connect(),
 }),undefined);
 
-function fixture(value, put = async () => {}) {
+function fixture(value, put = async () => {}, verify = async () => {}, storedPeer = null) {
   const exports = {};
   const deps = {
-    '@react-native-async-storage/async-storage': {default:{getItem:async()=>value,setItem:put}},
+    '@react-native-async-storage/async-storage': {default:{getItem:async key=>key.includes('additional_neuron')?storedPeer:value,setItem:put,removeItem:async()=>{}}},
     './internetAxonTransport': {...transport,FIRST_NEURON:first,SECOND_NEURON:second},
+    './identityPresentation': {parseIdentityCode: value=>value==='third' || value==='first' ? value : null},
+    './mobileRecoveryDiscovery': {createMobileRecoveryDiscovery: peer=>({verifyConnection:()=>verify(peer),stop(){}})},
   };
   new Function('exports','require',source)(exports,id=>deps[id]);
   return exports;
@@ -33,6 +35,33 @@ test('bootstrap parser accepts HTTPS-compatible hostnames without ambiguous URL 
     'wss://new.example/a/../v2/axon','wss://127.1/v2/axon','wss://-host.example/v2/axon']) {
     assert.equal(parse(address),null,address);
   }
+});
+
+test('a numeric-IP neuron is verified before being saved, with default peers retained', async () => {
+  let settings, saved, changeCount=0;
+  const expected = {account:'third', endpoint:'wss://10.0.0.195/v2/axon'};
+  settings=fixture(null, async (_key,value)=>{ saved=value; }, async peer=>{
+    assert.deepEqual(peer,expected);
+    assert.equal(saved,undefined);
+  });
+  settings.subscribeBootstrapChanges(()=>{changeCount++;});
+  await assert.rejects(settings.saveAdditionalNeuron('first','10.0.0.195',''));
+  await settings.saveAdditionalNeuron('third','10.0.0.195','');
+  assert.deepEqual(JSON.parse(saved),expected);
+  assert.deepEqual(settings.bootstrapPeers(),[{...first,preferredBootstrap:true},second,expected]);
+  const reopened=fixture(null,async()=>{},async()=>{},saved);
+  await reopened.loadBootstrapEndpoint();
+  assert.deepEqual(reopened.additionalNeuron(),expected);
+  await settings.removeAdditionalNeuron();
+  assert.deepEqual(settings.bootstrapPeers(),[{...first,preferredBootstrap:true},second]);
+  assert.equal(changeCount,2);
+});
+
+test('a failed authenticated check cannot replace the saved neuron', async () => {
+  const old={account:'third',endpoint:'wss://10.0.0.195/v2/axon'};
+  const settings=fixture(null,async()=>assert.fail('unexpected write'),async()=>{throw Error('wrong identity');},JSON.stringify(old));
+  await assert.rejects(settings.saveAdditionalNeuron('third','10.0.0.196',''),/wrong identity/);
+  assert.deepEqual(settings.additionalNeuron(),old);
 });
 
 test('the Android connector receives the verified locator hostname without relying on global URL', async () => {

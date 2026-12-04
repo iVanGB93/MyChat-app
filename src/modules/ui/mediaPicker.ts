@@ -9,10 +9,12 @@ import {validAccountId} from '../identity';
 import {queueRootAttachmentBatch,rootGroupAttachmentAudience} from '../media';
 import {ATTACHMENT_MAX_BYTES} from '../../services/identity/attachmentProtocol';
 import {withRootPickedMedia,pickRootSharedMedia} from '../storage';
+import {withAttachmentPickerNetwork} from '../network';
 
 /** Native selection can background and lock the app; only stage bytes until normal unlock. */
 type MediaSource='camera'|'camera-video'|'library';
 type Capture=(mode?:'picture'|'video')=>Promise<ImagePicker.ImagePickerResult>;
+export const pickChatCameraGallery=()=>withAttachmentPickerNetwork(()=>ImagePicker.launchImageLibraryAsync({mediaTypes:['images'],quality:1}));
 export async function pickRootMedia(peer:string,source:MediaSource,reply?:RootChatReply,groupId?:string,confirm?:ConfirmAttachment,capture?:Capture){
  const owner=localAccount.status().account;
  if(!owner||localAccount.status().state!=='unlocked'||!groupId&&(!validAccountId(peer)||peer===owner))throw Error('Unlock your account and choose a peer');
@@ -28,9 +30,10 @@ export async function pickRootMedia(peer:string,source:MediaSource,reply?:RootCh
   }
  }
  if(localAccount.status().account!==owner)throw Error('Account changed');
- const result=source!=='library'
-  ?await (capture?capture(video?'video':'picture'):ImagePicker.launchCameraAsync(video?{mediaTypes:['videos'],videoMaxDuration:5}:{mediaTypes:['images'],quality:0.7}))
-  :await (pickRootSharedMedia()??ImagePicker.launchImageLibraryAsync({mediaTypes:['images','videos'],allowsMultipleSelection:true,selectionLimit:ATTACHMENT_BATCH_LIMIT,quality:1}));
+ const result=source==='library'
+  ?await withAttachmentPickerNetwork(()=>pickRootSharedMedia()??ImagePicker.launchImageLibraryAsync({mediaTypes:['images','videos'],allowsMultipleSelection:true,selectionLimit:ATTACHMENT_BATCH_LIMIT,quality:1}))
+  :capture?await capture(video?'video':'picture')
+   :await withAttachmentPickerNetwork(()=>ImagePicker.launchCameraAsync(video?{mediaTypes:['videos'],videoMaxDuration:5}:{mediaTypes:['images'],quality:0.7}));
  if(result.canceled)return;
  if(localAccount.status().account!==owner)throw Error('Account changed');
  const drafts:import('./attachmentPreview').AttachmentPreviewDraft[]=result.assets.map(asset=>{

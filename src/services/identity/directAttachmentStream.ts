@@ -105,7 +105,7 @@ export function createDirectAttachmentStream(d:DirectAttachmentStreamAdapter){
      offset+=count;d.send(value);
      // Yield after a bounded burst, not every buffer: per-buffer native timer
      // round trips otherwise dominate fast local links. Credit still caps memory.
-     if(offset%(windowBytes/2)===0)await d.wait();
+     if(offset<e.bytes&&offset-ack<windowBytes&&offset%(windowBytes/2)===0)await d.wait();
     }else await d.wait(true);
    }
   }catch(error){abort(error);}

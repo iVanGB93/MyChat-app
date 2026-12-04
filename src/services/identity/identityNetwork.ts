@@ -79,6 +79,7 @@ export function createIdentityNetwork(d: {
       send: sendSignal, receive: (signal, via) => d.onSignal?.(signal, via),
     });
     const open = async (candidate: NeuronCandidate, context: ConnectionContext, incoming?: AxonWire) => {
+        const textOnly = candidate.route==='private' && candidate.endpoint.startsWith('bluetooth:');
         let unSchedule:(()=>void)|undefined;
         let wire: AxonWire | undefined, session: Session | undefined, closed = false;
         const valid = () => !disposed && enabled && own === generation && !context.signal.aborted;
@@ -98,15 +99,16 @@ export function createIdentityNetwork(d: {
             if(session)routing.closed(session.snapshot());
             console.info('[Axonic connection]', candidate.route, session?.snapshot().closeReason ?? 'handshake-closed', JSON.stringify(session?.snapshot().traffic ?? {}));
             context.onClosed(); close();
-          }, introductions:{
+          }, introductions:textOnly?undefined:{
             list: () => (pool?.snapshot().connections ?? []).filter(c => c.state === 'connected' && c.expiresAt !== null)
               .filter(c=>![...sessions].some(s=>s.snapshot().account===c.account&&s.supportsRtcEndpoint?.()===false))
               .map(c => ({ account: c.account, expiresAt: c.expiresAt! })),
             received: peers => { if (valid()) {directory.replace(candidate.account, peers);d.onWorkChanged?.();} },
-          }, onSignal:(raw, peer) => signaling?.receive(raw, peer) ?? Promise.resolve(false),
-            onTestMessage:d.onTestMessage,onChatMessage:d.onChatMessage,onCustody:d.onCustody,onDirectory:d.onDirectory,
-            onPush:d.onPush,onCallControl:d.onCallControl,onCallMedia:d.onCallMedia,onCallRelay:d.onCallRelay,
-            onCallMediaRelay:d.onCallMediaRelay,onRelayedCallMedia:d.onRelayedCallMedia,onAttachment:d.onAttachment,
+          }, onSignal:textOnly?undefined:(raw, peer) => signaling?.receive(raw, peer) ?? Promise.resolve(false),
+            onTestMessage:d.onTestMessage,onChatMessage:d.onChatMessage,
+            ...(!textOnly?{onCustody:d.onCustody,onDirectory:d.onDirectory,onPush:d.onPush,
+              onCallControl:d.onCallControl,onCallMedia:d.onCallMedia,onCallRelay:d.onCallRelay,
+              onCallMediaRelay:d.onCallMediaRelay,onRelayedCallMedia:d.onRelayedCallMedia,onAttachment:d.onAttachment}:{}),
           });
           if (closed || !valid() || session.snapshot().state === 'closed') { session.stop(); close(); return null; }
           sessions.add(session);const offSchedule=session.subscribeSchedule?.(()=>d.onWorkChanged?.()),offQuality=session.subscribeQuality?.(()=>d.onQualityChanged?.());unSchedule=()=>{offSchedule?.();offQuality?.();};

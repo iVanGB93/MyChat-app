@@ -79,7 +79,7 @@ export function startRootAttachmentRuntime(network:AttachmentRequests&{wss?:WssS
    }
   };
  }
- const streams=network.streams?createRootAttachmentStreams(network.streams,(...args)=>timing.measure('streamControl',()=>network.request(...args)),wake,reportReceiveProgress):undefined;
+ const streams=network.streams?createRootAttachmentStreams(network.streams,(...args)=>timing.measure('streamControl',()=>network.request(...args)),wake,reportReceiveProgress,timing):undefined;
  const wss=network.wss&&Native?.identityRandomBytes&&Native?.attachmentFileSha256&&Native?.attachmentStageStream?createWssAttachmentStreams({...network.wss,timing,changed:wake,random:async n=>hexToBytes(await Native!.identityRandomBytes!(n)),
   crypto:Native.attachmentStreamSeal&&Native.attachmentStreamOpen?{
    seal:(key,nonce,aad,plain)=>Native!.attachmentStreamSeal!(key,nonce,aad,plain),
@@ -155,12 +155,14 @@ completed:async(job:AttachmentJob,current)=>{if(!current())throw Error('Account 
    catch(error){if(current()&&!unchanged())return false;throw error;}
   });
  },readChunk:(...args)=>timing.measure('readFile',()=>readRootAttachmentChunk(...args)),
-readChunks:(...args)=>timing.measure('readFile',()=>readRootAttachmentChunks(...args)),
+readChunks:(job,index,count,purpose,continueRead)=>timing.measure('readFile',()=>timing.measure(purpose==='custody'?'readCustodyBlock':'readPeerBlock',()=>readRootAttachmentChunks(job,index,count,continueRead))),
 writeChunk:(...args)=>timing.measure('writeFile',()=>writeRootAttachmentChunk(...args)),
 writeChunks:(...args)=>timing.measure('writeFile',()=>writeRootAttachmentChunks(...args)),
 readPreview:readRootAttachmentPreview,savePreview:saveRootAttachmentPreview,hasPreview:hasRootAttachmentPreview,
 commitFile:(...args)=>timing.measure('verifyFile',()=>commitRootAttachmentFile(...args))}},
  connections:{sharedPeers:network.sharedPeers,sendingStream,
+ streamReceiptDeadline:job=>streams?.receiptDeadline(job),
+ canSendDirectStream:job=>!!streams&&network.streams?.available(job.descriptor.manifest.recipient,job.descriptor.manifest.recipientDevice)===true,
 directStream:(job,live)=>timing.measure('directStream',async()=>{
  const lease=streamLease(job,live),m=job.descriptor.manifest;
  const rtc=()=>timing.measure('rtcStreamAttempt',async()=>await streams?.pull(job,lease)??'unavailable');
@@ -175,7 +177,7 @@ directStream:(job,live)=>timing.measure('directStream',async()=>{
   return result;
  }finally{if(!received)publishAttachmentReceiveProgress(job.owner,m.id,0,job.digest);}
 }),
-serveStream:(job,live,id)=>id?(wss?.serve(job,streamLease(job,live),id)??Promise.resolve(false)):(streams?.serve(job,streamLease(job,live))??Promise.resolve(false)),
+serveStream:(job,live,id,wideRtc)=>id?(wss?.serve(job,streamLease(job,live),id)??Promise.resolve(false)):(streams?.serve(job,streamLease(job,live),wideRtc)??Promise.resolve(false)),
 blockStreamPeers:network.blockStreamPeers,
 bulkPeers:network.bulkPeers,
 uploadBatchPeers:network.uploadBatchPeers,

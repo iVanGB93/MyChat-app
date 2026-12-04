@@ -27,10 +27,13 @@ test('native peer policy is pinned, repeatable and gates unknown channels before
 test('stream bridge has separate bounded admission and exact-slice copy',()=>{
  const result=patch(installed(),'124.0.7');
  assert(result.indexOf('axonicStream.receive')<result.indexOf('byte[] admitted'));
+ assert(result.includes('axonicStream.receive(buffer.data, buffer.binary, mDataChannel.label())'));
+ assert(result.includes('AxonicStreamDataGuard.isStream(mDataChannel.label())'));
  assert(result.includes('buffer.data.asReadOnlyBuffer().get(admitted)'));
  assert.throws(()=>patch(result.replace('axonicStream.receive','axonicStream.bypass'),'124.0.7'),/Partial|Unexpected/);
  const name='PeerConnectionObserver.java',source=fs.readFileSync('node_modules/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/'+name,'utf8');
  const patched=patchPeer(source,name);
+ assert(patched.includes('AxonicStreamDataGuard.isStream(dataChannel.label())'));
  assert(patched.includes('axonicStreamPeerAuthenticated && dataChannels.size() < 3'));
  assert(patched.includes('dataChannel.label().matches("axonic-call-v1:[0-9a-f]{64}")'));
  assert.equal(patchPeer(patched,name),patched);

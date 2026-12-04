@@ -5,7 +5,7 @@ test('peer introductions cannot replace a configured Internet endpoint with an R
  const network={snapshot:()=>({state:'active',account:id(1),pool:{connections:[{account:id(3),state:'connected'}]},introductions:[{account:id(2),via:id(3),expiresAt:60000},{account:id(4),via:id(3),expiresAt:60000}]}),offer:c=>offers.push(c),tick(){},stop(){}};
  const deps={
   './identityNetwork':{createIdentityNetwork:()=>network},
-  './nativeAxonTransport':{createNativeAxonConnector:()=>()=>{}},
+  './bluetoothAxonTransport':{createBluetoothAxon:()=>null,isBluetoothAxon:()=>false},'./nativeAxonTransport':{createNativeAxonConnector:()=>()=>{}},
   './rtcAxonTransport':{createRtcAxonTransport:()=>({stop(){}})},
  };
  new Function('exports','require',ts.transpileModule(fs.readFileSync('src/services/identity/lanIdentityRuntime.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(source,n=>deps[n]);
@@ -22,10 +22,10 @@ function streamFixture(options={}){
  let ticks=0,snapshots=0;
  const network={snapshot:()=>({state,account:state==='active'?own:null,pool:{connections:[{account:seed,state:'connected'}]},introductions:[{account:peer,via:seed,expiresAt:now+60000}]}),
   attachmentStreamPeer:p=>capable?{account:p,device}:null,offer:c=>{offers.push(c);return true;},nextDeadline:()=>Infinity,tick(){ticks++;},stop(){}};
- const deps={'./identityNetwork':{createIdentityNetwork:()=>network},'./nativeAxonTransport':{createNativeAxonConnector:()=>()=>{}},'./rtcAxonTransport':{createRtcAxonTransport:()=>({stop(){},canStream:()=>false})}};
+ const deps={'./identityNetwork':{createIdentityNetwork:()=>network},'./bluetoothAxonTransport':{createBluetoothAxon:()=>null,isBluetoothAxon:()=>false},'./nativeAxonTransport':{createNativeAxonConnector:()=>()=>{}},'./rtcAxonTransport':{createRtcAxonTransport:()=>({stop(){},canStream:()=>false,snapshot:()=>[]})}};
  new Function('exports','require',ts.transpileModule(fs.readFileSync('src/services/identity/lanIdentityRuntime.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(source,n=>deps[n]);
  let lanStarts=0;
- const runtime=source.createLanIdentityRuntime({recoveryPeers:options.recoveryPeers,remembered:options.remembered,identity:{subscribe:()=>()=>{}},native:{axonLanStart:()=>{lanStarts++;return options.readyLan?Promise.resolve():new Promise(()=>{});},axonAccept:()=>new Promise(()=>{}),axonLanStop(){},axonLanSnapshot:()=>{snapshots++;return {active:true,peers:[{account:peer,host:'10.0.0.2',port:12345}]};}},now:()=>now,rtc:options.noGuard?{}:{streamCredit:async()=>true},internet:{ready:options.routesReady,peers:[{account:seed,endpoint:'wss://seed.test',preferredBootstrap:options.preferredBootstrap},...(options.extraSeeds??[])],connect(){}}});
+ const runtime=source.createLanIdentityRuntime({recoveryPeers:options.recoveryPeers,remembered:options.remembered,identity:{subscribe:()=>()=>{}},native:{axonLanAvailable:options.wifiAvailable,axonLanStart:()=>{lanStarts++;return options.readyLan?Promise.resolve():new Promise(()=>{});},axonAccept:()=>new Promise(()=>{}),axonLanStop(){},axonLanSnapshot:()=>{snapshots++;return {active:true,advertisement:options.advertisement,peers:[{account:peer,host:'10.0.0.2',port:12345}]};}},now:()=>now,rtc:options.noGuard?{}:{streamCredit:async()=>true},internet:{ready:options.routesReady,peers:[{account:seed,endpoint:'wss://seed.test',preferredBootstrap:options.preferredBootstrap},...(options.extraSeeds??[])],connect(){}}});
  runtime.tick();offers.length=0;
  return {runtime,id,peer,seed,device,offers,lanStarts:()=>lanStarts,counts:()=>({ticks,snapshots}),advance:n=>now+=n,lock:()=>state='locked',unlock:()=>state='active'};
 }
@@ -47,6 +47,30 @@ test('headless recovery offers only requested configured peers until normal rout
   f.runtime.tick();assert.deepEqual(f.offers.map(c=>c.account),[other]);assert.equal(f.lanStarts(),0);
   scope.add(f.seed);f.offers.length=0;f.runtime.tick();assert.deepEqual(f.offers.map(c=>c.account),[f.seed,other]);
   scope=undefined;f.offers.length=0;f.runtime.tick();assert.equal(f.lanStarts(),1);assert(f.offers.some(c=>c.account==='remembered'));
+ }finally{f.runtime.stop();}
+});
+test('the Network view uses the native LAN advertisement and clears it when locked',async()=>{
+ const advertisement={state:'advertising',host:'10.0.0.3',port:5678,service:'_axonic-id._tcp.'};
+ const f=streamFixture({readyLan:true,advertisement});
+ try{
+  await new Promise(setImmediate);
+  f.runtime.tick();
+  assert.deepEqual(f.runtime.snapshot().lanAdvertisement,advertisement);
+  f.lock();
+  f.runtime.tick();
+  assert.equal(f.runtime.snapshot().lanAdvertisement,null);
+ }finally{f.runtime.stop();}
+});
+test('cellular-only startup skips failed Wi-Fi binds and starts discovery when Wi-Fi appears',()=>{
+ let wifi=false;
+ const f=streamFixture({wifiAvailable:()=>wifi});
+ try {
+  f.advance(5000);
+  f.runtime.tick();
+  assert.equal(f.lanStarts(),0);
+  wifi=true;
+  f.runtime.tick();
+  assert.equal(f.lanStarts(),1);
  }finally{f.runtime.stop();}
 });
 test('LAN stream promotion is requested on demand over its authenticated peer, not at idle',()=>{

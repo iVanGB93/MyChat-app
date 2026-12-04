@@ -2,6 +2,7 @@ package expo.modules.axonicnearby
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkAddress
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -19,6 +20,17 @@ import java.net.SocketTimeoutException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal fun axonWifiLink(cm: ConnectivityManager): Pair<Network, LinkAddress>? {
+  if (Build.VERSION.SDK_INT < 33) return null
+  for (network in cm.allNetworks) {
+    if (cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) continue
+    val address = cm.getLinkProperties(network)?.linkAddresses
+      ?.firstOrNull { it.address is Inet4Address && it.address.isSiteLocalAddress } ?: continue
+    return network to address
+  }
+  return null
+}
+
 /** Development LAN identity discovery. Advertisements and hello accounts are claims;
  * JavaScript's shared identity protocol must verify them before admitting a neuron.
  * Snapshots/pull accepts avoid an unbounded stream of React Native bridge events.
@@ -27,6 +39,7 @@ internal class AxonLan(private val context: Context, private val account: String
   private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
   private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
   private val active = AtomicBoolean(false)
+  private val advertised = AtomicBoolean(false)
   private val accepting = AtomicBoolean(false)
   private val sources = LinkedHashMap<String, Pair<Long, Int>>()
   private var windowAt = 0L; private var attempts = 0
@@ -53,10 +66,7 @@ internal class AxonLan(private val context: Context, private val account: String
   @Suppress("DEPRECATION")
   fun start() {
     require(Build.VERSION.SDK_INT >= 33 && account.matches(Regex("axonic:1:[0-9a-f]{64}")))
-    val wifi = cm.allNetworks.firstOrNull { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
-      ?: error("Wi-Fi unavailable")
-    val link = cm.getLinkProperties(wifi)?.linkAddresses?.firstOrNull { it.address is Inet4Address && it.address.isSiteLocalAddress }
-      ?: error("Private Wi-Fi address unavailable")
+    val (wifi, link) = axonWifiLink(cm) ?: error("Private Wi-Fi address unavailable")
     address = link.address; prefix = link.prefixLength
     require(prefix in 1..32)
     active.set(true)
@@ -71,7 +81,9 @@ internal class AxonLan(private val context: Context, private val account: String
         }
       }.also { cm.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), it) }
       registration = object : NsdManager.RegistrationListener {
-        override fun onServiceRegistered(info: NsdServiceInfo) {}
+        override fun onServiceRegistered(info: NsdServiceInfo) {
+          if (active.get()) { advertised.set(true); changed() }
+        }
         override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) { stop() }
         override fun onServiceUnregistered(info: NsdServiceInfo) {}
         override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) {}
@@ -133,7 +145,16 @@ internal class AxonLan(private val context: Context, private val account: String
   @Synchronized fun snapshot(): Map<String, Any> {
     resolveNext()
     val now = SystemClock.elapsedRealtime()
-    return mapOf("active" to active.get(), "peers" to peers.filterKeys { now - (resolvedAt[it] ?: 0) < 120_000 }.values.toList())
+    return mapOf("active" to active.get(), "advertisement" to advertisement(),
+      "peers" to peers.filterKeys { now - (resolvedAt[it] ?: 0) < 120_000 }.values.toList())
+  }
+  @Synchronized fun advertisement(): Map<String, Any> {
+    val listener = server
+    if (!active.get() || listener == null || listener.isClosed) {
+      return mapOf("state" to "inactive")
+    }
+    return mapOf("state" to if (advertised.get()) "advertising" else "registering",
+      "service" to "_axonic-id._tcp.", "host" to address.hostAddress!!, "port" to listener.localPort)
   }
   @Synchronized private fun allowed(host: String): Boolean {
     val now = SystemClock.elapsedRealtime()
@@ -162,6 +183,7 @@ internal class AxonLan(private val context: Context, private val account: String
   }
   @Synchronized fun stop() {
     if (!active.getAndSet(false)) return
+    advertised.set(false)
     val pendingResolution = resolveListener
     resolution.clear(); resolveListener = null
     if (Build.VERSION.SDK_INT >= 34) pendingResolution?.let { runCatching { nsd.stopServiceResolution(it) } }

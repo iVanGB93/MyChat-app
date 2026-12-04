@@ -10,7 +10,7 @@ test('native bridge retains identity primitives and removes retired mailbox and 
 // Release flags in JavaScript cannot override a native debuggable-only check.
 test('production axon entry points allow non-debug apps while retaining foreground or bounded wake checks',()=>{
  const source=fs.readFileSync('modules/axonic-nearby/android/src/main/java/expo/modules/axonicnearby/AxonicNearbyModule.kt','utf8');
- for(const name of ['axonLanStart','axonConnect','axonWssConnect']){
+ for(const name of ['axonLanStart','axonConnect']){
   const body=source.split('AsyncFunction("'+name+'")')[1].split(/\n    (?:AsyncFunction|Function)/)[0];
   assert.match(body,/check\(transportAllowed\(\)\)/);
   assert.doesNotMatch(body,/FLAG_DEBUGGABLE|BuildConfig\.DEBUG/);
@@ -19,9 +19,15 @@ test('production axon entry points allow non-debug apps while retaining foregrou
  assert.match(source,/require\(milliseconds in 0\.\.30000\)/);
  assert.match(source,/wakeTimer.schedule/);
  assert.match(source,/wakeTimer.shutdownNow/);
- const wss=source.split('AsyncFunction("axonWssConnect")')[1].split(/\n    (?:AsyncFunction|Function)/)[0];
+ const wss=source.split('private fun openWebSocket')[1].split('\n  override fun definition')[0];
+ assert.match(wss,/check\(transportAllowed\(\)\)/);
+ assert.doesNotMatch(wss,/FLAG_DEBUGGABLE|BuildConfig\.DEBUG/);
  assert.match(wss,/require\(host\.length <= 253 && host\.split\('\.'\)\.all/);
  assert.match(wss,/account\.matches\(Regex\("axonic:1:/);
+ for (const name of ['axonWssConnect','axonWssConnectWithCertificate']) {
+  const body=source.split('AsyncFunction("'+name+'")')[1].split(/\n    (?:AsyncFunction|Function)/)[0];
+  assert.match(body,/openWebSocket\(host, account, (?:null|certificate), promise\)/);
+ }
  const sockets=fs.readFileSync('modules/axonic-nearby/android/src/main/java/expo/modules/axonicnearby/AxonSockets.kt','utf8');
  assert.match(sockets,/InetSocketAddress\(host, 443\)/);
  assert.match(sockets,/endpointIdentificationAlgorithm = "HTTPS"/);

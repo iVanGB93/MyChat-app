@@ -167,7 +167,11 @@ function LocalAccountContent() {
 
     });
 
-    return () => { generation.current++; state.remove(); stopCallState(); recovery.current?.stop(); recovery.current = null; network.stop(); biometrics.lock(); };
+    return () => {
+      // Android can dispose the old screen after its replacement restored the account.
+      // Release this screen's resources without locking the shared session.
+      generation.current++; state.remove(); stopCallState(); recovery.current?.stop(); recovery.current = null; network.stop();
+    };
 
   }, []);
 
